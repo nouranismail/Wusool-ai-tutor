@@ -1,7 +1,10 @@
 """
 GET    /api/friends
-GET    /api/friends/requests
+GET    /api/friends/requests              (flat list of incoming pending requests)
+GET    /api/friends/requests/all          ({sent, received})
 POST   /api/friends/requests
+POST   /api/friends/requests/{requestId}/accept
+POST   /api/friends/requests/{requestId}/decline
 GET    /api/friends/requests/parent-approval
 POST   /api/friends/requests/{requestId}/parent-approve
 POST   /api/friends/requests/{requestId}/parent-reject
@@ -11,9 +14,11 @@ DELETE /api/friends/{friendId}
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Response
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.app.core.dependencies import get_current_child, get_current_child_with_parent, get_db
+from backend.app.core.errors import ApiError
 from backend.app.core.security import verify_password
 from backend.app.core.websocket_manager import manager as ws_manager
 from backend.app.db.models.child import Child
@@ -24,6 +29,7 @@ from backend.app.schemas.friend import (
     FriendRef,
     FriendRequestOut,
     FriendRequestsResponse,
+    IncomingRequestOut,
     ParentApprovalItem,
     ParentPasswordBody,
     SendFriendRequestBody,
@@ -54,6 +60,17 @@ def _are_friends(db: Session, a: int, b: int) -> bool:
     ).first() is not None
 
 
+def _get_pending_for_recipient(db: Session, request_id: int, child_id: int) -> FriendRequest:
+    req = db.query(FriendRequest).filter(
+        FriendRequest.id == request_id,
+        FriendRequest.recipient_id == child_id,
+        FriendRequest.status == "pending_recipient_parent",
+    ).first()
+    if not req:
+        raise HTTPException(404, "Request not found or not awaiting your approval")
+    return req
+
+
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
@@ -76,7 +93,61 @@ def get_friends(
     ]
 
 
-@router.get("/friends/requests", response_model=FriendRequestsResponse)
+@router.get("/friends/requests", response_model=list[IncomingRequestOut])
+def get_incoming_requests(
+    child: Child = Depends(get_current_child),
+    db: Session = Depends(get_db),
+):
+    """Requests waiting for recipient parent approval — flat list consumed by Friends UI."""
+    rows = db.query(FriendRequest).filter(
+        FriendRequest.recipient_id == child.id,
+        FriendRequest.status == "pending_recipient_parent",
+    ).order_by(FriendRequest.id).all()
+
+    out: list[IncomingRequestOut] = []
+    for r in rows:
+        sender = db.query(Child).filter(Child.id == r.sender_id).first()
+        if sender:
+            out.append(
+                IncomingRequestOut(
+                    id=r.id, userId=sender.id, name=sender.name, username=sender.username
+                )
+            )
+    return out
+
+
+@router.post("/friends/requests/{request_id}/accept", response_model=ApproveRejectResponse)
+def accept_request(
+    request_id: int,
+    body: ParentPasswordBody,
+    child_and_parent: tuple = Depends(get_current_child_with_parent),
+    db: Session = Depends(get_db),
+):
+    child, parent = child_and_parent
+    if not verify_password(body.parentPassword, parent.hashed_password):
+        raise ApiError(401, "wrong_parent_password", "Incorrect parent password")
+
+    req = _get_pending_for_recipient(db, request_id, child.id)
+    req.status = "accepted"
+    if not _are_friends(db, req.sender_id, req.recipient_id):
+        db.add(Friendship(child_a_id=req.sender_id, child_b_id=req.recipient_id))
+    db.commit()
+    return ApproveRejectResponse(ok=True, status="accepted")
+
+
+@router.post("/friends/requests/{request_id}/decline", response_model=ApproveRejectResponse)
+def decline_request(
+    request_id: int,
+    child: Child = Depends(get_current_child),
+    db: Session = Depends(get_db),
+):
+    req = _get_pending_for_recipient(db, request_id, child.id)
+    req.status = "rejected"
+    db.commit()
+    return ApproveRejectResponse(ok=True, status="rejected")
+
+
+@router.get("/friends/requests/all", response_model=FriendRequestsResponse)
 def get_friend_requests(
     child: Child = Depends(get_current_child),
     db: Session = Depends(get_db),
@@ -114,7 +185,8 @@ def send_friend_request(
     child: Child = Depends(get_current_child),
     db: Session = Depends(get_db),
 ):
-    target = db.query(Child).filter(Child.username == body.username).first()
+    uname = body.username.replace("@", "").strip().lower()
+    target = db.query(Child).filter(func.lower(Child.username) == uname).first()
     if not target:
         raise HTTPException(404, "User not found")
     if target.id == child.id:
@@ -177,7 +249,7 @@ def parent_approve(
 ):
     child, parent = child_and_parent
     if not verify_password(body.parentPassword, parent.hashed_password):
-        raise HTTPException(401, "Incorrect parent password")
+        raise ApiError(401, "wrong_parent_password", "Incorrect parent password")
 
     req = db.query(FriendRequest).filter(FriendRequest.id == request_id).first()
     if not req:
@@ -187,13 +259,13 @@ def parent_approve(
         req.status = "pending_recipient_parent"
         db.commit()
         return ApproveRejectResponse(ok=True, status="pending_recipient_parent")
-    elif req.status == "pending_recipient_parent" and req.recipient_id == child.id:
+    if req.status == "pending_recipient_parent" and req.recipient_id == child.id:
         req.status = "accepted"
-        db.add(Friendship(child_a_id=req.sender_id, child_b_id=req.recipient_id))
+        if not _are_friends(db, req.sender_id, req.recipient_id):
+            db.add(Friendship(child_a_id=req.sender_id, child_b_id=req.recipient_id))
         db.commit()
         return ApproveRejectResponse(ok=True, status="accepted")
-    else:
-        raise HTTPException(400, "This request is not awaiting your parent's approval")
+    raise HTTPException(400, "This request is not awaiting your parent's approval")
 
 
 @router.post("/friends/requests/{request_id}/parent-reject", response_model=ApproveRejectResponse)
@@ -205,14 +277,15 @@ def parent_reject(
 ):
     child, parent = child_and_parent
     if not verify_password(body.parentPassword, parent.hashed_password):
-        raise HTTPException(401, "Incorrect parent password")
+        raise ApiError(401, "wrong_parent_password", "Incorrect parent password")
 
     req = db.query(FriendRequest).filter(FriendRequest.id == request_id).first()
     if not req:
         raise HTTPException(404, "Request not found")
 
-    if (req.status == "pending_sender_parent" and req.sender_id == child.id) or \
-       (req.status == "pending_recipient_parent" and req.recipient_id == child.id):
+    if (req.status == "pending_sender_parent" and req.sender_id == child.id) or (
+        req.status == "pending_recipient_parent" and req.recipient_id == child.id
+    ):
         req.status = "rejected"
         db.commit()
         return ApproveRejectResponse(ok=True, status="rejected")

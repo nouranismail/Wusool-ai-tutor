@@ -4,15 +4,22 @@ PATCH /api/me/settings    — Update child accessibility / language settings
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import settings
-from backend.app.core.dependencies import get_db, get_current_child, get_current_child_with_parent
+from backend.app.core.dependencies import get_current_child, get_current_child_with_parent, get_db
+from backend.app.core.errors import ApiError
 from backend.app.core.security import verify_password
 from backend.app.db.models.child import Child
 from backend.app.db.models.progress import Progress
-from backend.app.schemas.child import AddChildRequest, AddChildResponse, UpdateSettingsRequest, UpdateSettingsResponse
+from backend.app.schemas.child import (
+    AddChildRequest,
+    AddChildResponse,
+    UpdateSettingsRequest,
+    UpdateSettingsResponse,
+)
 from backend.app.schemas.common import AccessibilitySettings
 
 router = APIRouter()
@@ -27,13 +34,17 @@ def add_child(
     _current_child, parent = child_and_parent
 
     if not verify_password(body.parentPassword, parent.hashed_password):
-        raise HTTPException(401, "Incorrect parent password")
+        raise ApiError(401, "wrong_parent_password", "Incorrect parent password")
 
     if body.grade not in settings.supported_grades:
-        raise HTTPException(400, f"Grade must be one of {settings.supported_grades}")
+        raise ApiError(
+            400, "unsupported_grade", f"Grade must be one of {settings.supported_grades}"
+        )
 
-    if db.query(Child).filter(Child.username == body.username).first():
-        raise HTTPException(409, "Username already taken")
+    if body.username in settings.reserved_usernames or db.query(Child).filter(
+        func.lower(Child.username) == body.username
+    ).first():
+        raise ApiError(409, "username_taken", "Username already taken")
 
     acc = body.accessibility
     child = Child(

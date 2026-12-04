@@ -1,6 +1,7 @@
 from __future__ import annotations
+
 from typing import Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class FriendOut(BaseModel):
@@ -18,10 +19,18 @@ class FriendRef(BaseModel):
 class FriendRequestOut(BaseModel):
     id: int
     to: Optional[FriendRef] = None
-    from_field: Optional[FriendRef] = None
+    from_field: Optional[FriendRef] = Field(default=None, alias="from")
     status: str
 
     model_config = {"populate_by_name": True}
+
+
+class IncomingRequestOut(BaseModel):
+    """Pending incoming friend request awaiting recipient parent approval."""
+    id: int
+    userId: int
+    name: str
+    username: str
 
 
 class FriendRequestsResponse(BaseModel):

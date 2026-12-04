@@ -21,10 +21,10 @@ def get_progress(
     db: Session = Depends(get_db),
 ):
     prog = db.query(Progress).filter(Progress.child_id == child.id).first()
-    activities = [
+    activities = list(dict.fromkeys(
         a.activity_id
-        for a in db.query(Activity).filter(Activity.child_id == child.id).all()
-    ]
+        for a in db.query(Activity).filter(Activity.child_id == child.id).order_by(Activity.id).all()
+    ))
     badges = [
         b.badge_key
         for b in db.query(Badge).filter(Badge.child_id == child.id).all()

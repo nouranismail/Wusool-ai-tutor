@@ -1,4 +1,6 @@
 """
+Study flow HTTP routes (thin handlers delegating to `study_service`).
+
 POST /api/study/lesson
 POST /api/study/explain
 POST /api/study/exercises
@@ -23,60 +25,130 @@ from backend.app.schemas.study import (
     LessonMatchRequest,
     LessonMatchResponse,
 )
-from backend.app.services.mock_data import (
-    mock_check_answer,
-    mock_exercises,
-    mock_explain,
-    mock_lesson_content,
-    mock_lesson_match,
-)
+from backend.app.services import study_service
+from backend.app.services.ai_runtime import AIRuntime, LLMError, RAGError, get_ai_runtime
+from backend.app.services.curriculum_catalog import CurriculumCatalog, get_curriculum_catalog
+from backend.app.services.study_service import InvalidSelectionError, ResourceNotFoundError
 
 router = APIRouter()
 
 
 @router.post("/study/lesson", response_model=LessonMatchResponse)
-def find_lesson(
+async def find_lesson(
     body: LessonMatchRequest,
-    _: Child = Depends(get_current_child),
+    child: Child = Depends(get_current_child),
+    runtime: AIRuntime = Depends(get_ai_runtime),
+    catalog: CurriculumCatalog = Depends(get_curriculum_catalog),
 ):
-    return mock_lesson_match(body.subject, body.query, body.lang)
+    try:
+        return await study_service.find_lesson(
+            runtime,
+            catalog,
+            child,
+            subject=body.subject,
+            query=body.query,
+            lang=body.lang,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (LLMError, RAGError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.post("/study/explain", response_model=ExplainResponse)
-def explain_lesson(
+async def explain_lesson(
     body: ExplainRequest,
-    _: Child = Depends(get_current_child),
+    child: Child = Depends(get_current_child),
+    runtime: AIRuntime = Depends(get_ai_runtime),
+    catalog: CurriculumCatalog = Depends(get_curriculum_catalog),
 ):
-    return mock_explain(body.lessonId, body.lang)
+    try:
+        return await study_service.explain_lesson(
+            runtime,
+            catalog,
+            child,
+            lesson_id=body.lessonId,
+            subject=body.subject,
+            lang=body.lang,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (LLMError, RAGError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.post("/study/exercises", response_model=ExercisesResponse)
-def get_exercises(
+async def get_exercises(
     body: ExercisesRequest,
-    _: Child = Depends(get_current_child),
+    child: Child = Depends(get_current_child),
+    db: Session = Depends(get_db),
+    runtime: AIRuntime = Depends(get_ai_runtime),
+    catalog: CurriculumCatalog = Depends(get_curriculum_catalog),
 ):
-    return mock_exercises(body.lessonId, body.count)
+    try:
+        return await study_service.generate_exercises(
+            runtime,
+            catalog,
+            db,
+            child,
+            lesson_id=body.lessonId,
+            subject=body.subject,
+            lang=body.lang,
+            count=body.count,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (LLMError, RAGError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.get("/lessons/{lesson_id}", response_model=LessonContentResponse)
-def get_lesson(
+async def get_lesson(
     lesson_id: str,
     lang: str = Query(default="ar"),
-    _: Child = Depends(get_current_child),
+    child: Child = Depends(get_current_child),
+    db: Session = Depends(get_db),
+    runtime: AIRuntime = Depends(get_ai_runtime),
+    catalog: CurriculumCatalog = Depends(get_curriculum_catalog),
 ):
-    result = mock_lesson_content(lesson_id, lang)
-    if result is None:
-        raise HTTPException(404, f"Lesson '{lesson_id}' not found")
-    return result
+    try:
+        return await study_service.get_lesson_content(
+            runtime,
+            catalog,
+            db,
+            child,
+            lesson_id=lesson_id,
+            lang=lang,
+        )
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (LLMError, RAGError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.post("/exercises/{question_id}/check", response_model=CheckAnswerResponse)
-def check_answer(
+async def check_answer(
     question_id: str,
     body: CheckAnswerRequest,
-    _: Child = Depends(get_current_child),
+    child: Child = Depends(get_current_child),
+    db: Session = Depends(get_db),
+    runtime: AIRuntime = Depends(get_ai_runtime),
+    catalog: CurriculumCatalog = Depends(get_curriculum_catalog),
 ):
-    result = mock_check_answer(question_id, body.answerId)
-    if result is None:
-        raise HTTPException(404, f"Question '{question_id}' not found")
-    return result
+    try:
+        return await study_service.check_answer(
+            runtime,
+            catalog,
+            db,
+            child,
+            question_id=question_id,
+            answer_id=body.answerId,
+        )
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (InvalidSelectionError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (LLMError, RAGError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc

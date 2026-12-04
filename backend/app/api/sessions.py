@@ -7,13 +7,15 @@ POST /api/sessions/{id}/leave
 POST /api/sessions/{id}/voice
 """
 from __future__ import annotations
-import asyncio
+
 import time
 
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.app.core.dependencies import get_current_child, get_db
+from backend.app.core.errors import ApiError
 from backend.app.core.websocket_manager import manager as ws_manager
 from backend.app.db.models.child import Child
 from backend.app.db.models.english_session import EnglishSession, SessionParticipant
@@ -27,13 +29,17 @@ from backend.app.schemas.session import (
     ParticipantOut,
     SessionOut,
 )
+from backend.app.services.ai_runtime import AIRuntime, get_ai_runtime
+from backend.app.services.curriculum_catalog import CurriculumCatalog, get_curriculum_catalog
+from backend.app.services.mock_data import mock_stt
+from backend.app.services.session_ai_service import broadcast_session_turn
 
 router = APIRouter()
 MAX_HUMAN = 2
 
 _DEFAULT_SESSIONS = [
-    {"id": "space",      "title": "Space Adventure",  "title_ar": "مغامرة في الفضاء",   "level": "beginner"},
-    {"id": "animals-en", "title": "Animal Kingdom",   "title_ar": "مملكة الحيوانات",    "level": "intermediate"},
+    {"id": "space",      "title": "Space Adventure", "title_ar": "مغامرة في الفضاء", "level": "beginner"},
+    {"id": "animals-en", "title": "Animal Kingdom",  "title_ar": "مملكة الحيوانات",  "level": "intermediate"},
 ]
 
 
@@ -105,45 +111,55 @@ def join_session(
 
 
 @router.post("/sessions/private", response_model=CreatePrivateSessionResponse, status_code=201)
-def create_private_session(
+async def create_private_session(
     body: CreatePrivateSessionRequest,
     child: Child = Depends(get_current_child),
     db: Session = Depends(get_db),
 ):
-    invitee = db.query(Child).filter(Child.username == body.username).first()
-    if not invitee:
-        raise HTTPException(404, "User not found")
-    if not _are_friends(db, child.id, invitee.id):
-        raise HTTPException(403, "You can only invite friends to a private session")
+    if len(body.usernames) > MAX_HUMAN - 1:
+        raise ApiError(
+            400,
+            "too_many_invitees",
+            f"A session holds {MAX_HUMAN} children at most — invite {MAX_HUMAN - 1} friend.",
+        )
 
+    invitees: list[Child] = []
+    for uname in body.usernames:
+        invitee = db.query(Child).filter(func.lower(Child.username) == uname).first()
+        if not invitee:
+            raise ApiError(404, "user_not_found", "User not found")
+        if invitee.id == child.id:
+            raise ApiError(400, "cannot_invite_self", "You cannot invite yourself")
+        if not _are_friends(db, child.id, invitee.id):
+            raise ApiError(403, "not_friends", "You can only invite friends to a private session")
+        invitees.append(invitee)
+
+    title = (body.title or "").strip() or "Private group"
     session_id = f"private-{int(time.time() * 1000)}"
     session = EnglishSession(
-        id=session_id, title=body.title, title_ar=body.title,
+        id=session_id, title=title, title_ar=title,
         level="beginner", is_private=True,
     )
     db.add(session)
     db.add(SessionParticipant(session_id=session_id, child_id=child.id))
     db.commit()
 
-    # Notify invitee via their presence WebSocket
-    invitation_msg = {
-        "type": "invitation",
-        "sessionId": session_id,
-        "sessionTitle": body.title,
-        "from": {"name": child.name, "username": child.username},
-    }
-    try:
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            loop.create_task(ws_manager.send_to_child(invitee.id, invitation_msg))
-    except Exception:
-        pass
+    for invitee in invitees:
+        await ws_manager.send_to_child(
+            invitee.id,
+            {
+                "type": "invitation",
+                "sessionId": session_id,
+                "sessionTitle": title,
+                "from": {"name": child.name, "username": child.username},
+            },
+        )
 
-    return CreatePrivateSessionResponse(id=session_id, title=body.title)
+    return CreatePrivateSessionResponse(id=session_id, title=title)
 
 
 @router.post("/sessions/{session_id}/invitations", response_model=InviteFriendResponse)
-def invite_to_session(
+async def invite_to_session(
     session_id: str,
     body: InviteFriendRequest,
     child: Child = Depends(get_current_child),
@@ -163,19 +179,15 @@ def invite_to_session(
     if not friend:
         raise HTTPException(404, "Friend not found")
 
-    msg = {
-        "type": "invitation",
-        "sessionId": session_id,
-        "sessionTitle": session.title,
-        "from": {"name": child.name, "username": child.username},
-    }
-    try:
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            loop.create_task(ws_manager.send_to_child(body.friendId, msg))
-    except Exception:
-        pass
-
+    await ws_manager.send_to_child(
+        body.friendId,
+        {
+            "type": "invitation",
+            "sessionId": session_id,
+            "sessionTitle": session.title,
+            "from": {"name": child.name, "username": child.username},
+        },
+    )
     return InviteFriendResponse(ok=True)
 
 
@@ -200,10 +212,37 @@ async def session_voice(
     session_id: str,
     audio: UploadFile = File(...),
     child: Child = Depends(get_current_child),
+    db: Session = Depends(get_db),
+    runtime: AIRuntime = Depends(get_ai_runtime),
+    catalog: CurriculumCatalog = Depends(get_curriculum_catalog),
 ):
     """
     Voice message inside a session room.
-    AI response arrives asynchronously via the session WebSocket.
-    Mock: simply acknowledges receipt.
+    Uses mock STT (deferred until ai_voice is ready), broadcasts the transcript,
+    and triggers the real AI Core English response via the session WebSocket.
     """
+    await audio.read()
+    transcript = mock_stt("en").text
+
+    session_row = db.query(EnglishSession).filter(EnglishSession.id == session_id).first()
+    session_title = session_row.title if session_row else session_id
+
+    room_ids = list(ws_manager.sessions.get(session_id, {}).keys())
+    room_children = (
+        db.query(Child).filter(Child.id.in_(room_ids)).all()
+        if room_ids
+        else []
+    )
+    participants = [(c.id, c.name) for c in room_children] or [(child.id, child.name)]
+
+    await broadcast_session_turn(
+        ws_manager,
+        runtime,
+        catalog,
+        session_id=session_id,
+        session_title=session_title,
+        speaker_child=child,
+        participants=participants,
+        text=transcript,
+    )
     return Response(status_code=204)

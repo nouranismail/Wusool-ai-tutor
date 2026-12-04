@@ -1,6 +1,7 @@
 from __future__ import annotations
+
 from typing import Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 
 
 class ParticipantOut(BaseModel):
@@ -24,8 +25,28 @@ class JoinSessionResponse(BaseModel):
 
 
 class CreatePrivateSessionRequest(BaseModel):
-    title: str
-    username: str
+    """
+    Accepts `{ title?, usernames: ["sara_speaks", ...] }` as well as legacy `{ title, username }`.
+    """
+    title: Optional[str] = None
+    usernames: list[str] = Field(default_factory=list)
+    username: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _normalise(self):
+        names = list(self.usernames)
+        if self.username:
+            names.append(self.username)
+        cleaned: list[str] = []
+        for n in names:
+            n = n.replace("@", "").strip().lower()
+            if n and n not in cleaned:
+                cleaned.append(n)
+        if not cleaned:
+            raise ValueError("at least one username is required")
+        self.usernames = cleaned
+        self.username = None
+        return self
 
 
 class CreatePrivateSessionResponse(BaseModel):

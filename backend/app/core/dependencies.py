@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.config import settings
 from backend.app.core.security import decode_token
-from backend.app.db.session import SessionLocal
+from backend.app.db.session import get_session
 
 _bearer = HTTPBearer()
 
@@ -21,7 +21,7 @@ _bearer = HTTPBearer()
 
 def get_db():
     """Yield a SQLAlchemy Session, closing it when the request is done."""
-    db = SessionLocal()
+    db = get_session()
     try:
         yield db
     finally:

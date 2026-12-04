@@ -1,69 +1,69 @@
 """
+AI Chat HTTP routes (thin handlers delegating to `chat_service`).
+
 POST /api/chat/messages
-GET  /api/chat/history?conversationId=<id>
+GET  /api/chat/history?conversationId=<id>|lessonId=<id>
 """
 from __future__ import annotations
-import uuid
+
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from backend.app.core.dependencies import get_current_child, get_db
 from backend.app.db.models.child import Child
-from backend.app.db.models.conversation import Conversation, Message
 from backend.app.schemas.chat import SendMessageRequest, SendMessageResponse
-from backend.app.services.mock_data import mock_chat_reply
+from backend.app.services import chat_service
+from backend.app.services.ai_runtime import AIRuntime, LLMError, RAGError, get_ai_runtime
+from backend.app.services.chat_service import ConversationNotFoundError
+from backend.app.services.curriculum_catalog import CurriculumCatalog, get_curriculum_catalog
 
 router = APIRouter()
 
 
 @router.post("/chat/messages", response_model=SendMessageResponse)
-def send_message(
+async def send_message(
     body: SendMessageRequest,
     child: Child = Depends(get_current_child),
     db: Session = Depends(get_db),
+    runtime: AIRuntime = Depends(get_ai_runtime),
+    catalog: CurriculumCatalog = Depends(get_curriculum_catalog),
 ):
-    if body.conversationId:
-        conv = db.query(Conversation).filter(
-            Conversation.id == body.conversationId,
-            Conversation.child_id == child.id,
-        ).first()
-        if not conv:
-            raise HTTPException(404, "Conversation not found")
-        conv_id = conv.id
-    else:
-        conv_id = str(uuid.uuid4())[:12]
-        conv = Conversation(id=conv_id, child_id=child.id, lesson_id=body.lessonId)
-        db.add(conv)
-        db.flush()
-
-    db.add(Message(conversation_id=conv_id, from_role="user", text=body.message))
-
-    result = mock_chat_reply(body.message, body.lessonId, conv_id, body.lang)
-
-    db.add(Message(conversation_id=conv_id, from_role="ai", text=result.reply))
-    db.commit()
-
-    return result
+    try:
+        return await chat_service.send_chat_message(
+            runtime,
+            catalog,
+            db,
+            child,
+            message=body.message,
+            lesson_id=body.lessonId,
+            lang=body.lang,
+            conversation_id=body.conversationId,
+        )
+    except ConversationNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (LLMError, RAGError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.get("/chat/history")
 def get_chat_history(
-    conversationId: str = Query(...),
+    conversationId: Optional[str] = Query(default=None),
+    lessonId: Optional[str] = Query(default=None),
     child: Child = Depends(get_current_child),
     db: Session = Depends(get_db),
 ):
-    conv = db.query(Conversation).filter(
-        Conversation.id == conversationId,
-        Conversation.child_id == child.id,
-    ).first()
-    if not conv:
-        raise HTTPException(404, "Conversation not found")
-
-    messages = (
-        db.query(Message)
-        .filter(Message.conversation_id == conversationId)
-        .order_by(Message.id)
-        .all()
-    )
-    return [{"from": m.from_role, "text": m.text} for m in messages]
+    try:
+        return chat_service.get_conversation_history(
+            db,
+            child,
+            conversation_id=conversationId,
+            lesson_id=lessonId,
+        )
+    except ConversationNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

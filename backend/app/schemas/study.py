@@ -1,11 +1,12 @@
 from __future__ import annotations
+
 from typing import Optional
 from pydantic import BaseModel, Field
 
 
 class LessonMatchRequest(BaseModel):
     subject: str
-    query: str
+    query: str = Field(..., min_length=1)
     lang: str = "ar"
 
 
@@ -21,7 +22,7 @@ class LessonMatchResponse(BaseModel):
 
 
 class ExplainRequest(BaseModel):
-    lessonId: str
+    lessonId: str = Field(..., min_length=1)
     subject: str
     lang: str = "ar"
 
@@ -37,10 +38,10 @@ class ExplainResponse(BaseModel):
 
 
 class ExercisesRequest(BaseModel):
-    lessonId: str
+    lessonId: str = Field(..., min_length=1)
     subject: str
     lang: str = "ar"
-    count: int = Field(default=3, ge=1, le=20)
+    count: int = Field(default=3, ge=1, le=15)
 
 
 class OptionOut(BaseModel):
@@ -49,6 +50,7 @@ class OptionOut(BaseModel):
 
 
 class QuestionOut(BaseModel):
+    id: str
     questionId: str
     question: str
     options: list[OptionOut]
@@ -67,7 +69,7 @@ class LessonContentResponse(BaseModel):
 
 
 class CheckAnswerRequest(BaseModel):
-    answerId: str
+    answerId: str = Field(..., min_length=1)
 
 
 class CheckAnswerResponse(BaseModel):
