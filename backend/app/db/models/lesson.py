@@ -1,7 +1,16 @@
 from __future__ import annotations
-
-from sqlalchemy import Column, ForeignKey, Integer, String, Text
+from sqlalchemy import Column, ForeignKey, Integer, JSON, String, Text
 from backend.app.db.base import Base
+
+
+class LessonExplanation(Base):
+    __tablename__ = "lesson_explanations"
+
+    child_id = Column(Integer, ForeignKey("children.id", ondelete="CASCADE"), primary_key=True)
+    lesson_id = Column(String(150), primary_key=True)
+    language = Column(String(10), primary_key=True)
+    title = Column(Text, nullable=False)
+    sections = Column(JSON, nullable=False)
 
 
 class Lesson(Base):

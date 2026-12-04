@@ -6,7 +6,7 @@ from ai_core.services.context_builder import (
     resolve_curriculum_context,
 )
 from ai_core.services.rag_service import RAGRetriever
-from ai_core.services.response_parser import validate_response
+from ai_core.services.response_parser import generate_response
 
 
 class LessonEngine:
@@ -33,10 +33,10 @@ class LessonEngine:
             f"{curriculum_block(request.subject, request.lesson_title, context_text)}\n"
             f"GRADE: {request.student.grade}\n"
             f"OBJECTIVES: {request.learning_objectives}\n"
+            f"Write the complete lesson in {'Arabic' if lang == 'ar' else 'English'}, even if the textbook is in another language. "
             "Return JSON with title, introduction, explanation, example, check_question, expected_concept."
         )
-        raw = await self.llm.generate_json(build_system(lang, lesson_prompt(lang)), prompt)
-        result = validate_response(LessonResponse, raw)
+        result = await generate_response(self.llm, LessonResponse, build_system(lang, lesson_prompt(lang)), prompt)
         if sources:
             result.retrieved_sources = sources
             result.source_note = (

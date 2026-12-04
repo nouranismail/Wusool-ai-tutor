@@ -13,7 +13,7 @@ const text = {
     childSection: "بيانات الطفل",
     parentName: "اسم ولي الأمر",
     email: "البريد الإلكتروني",
-    password: "كلمة المرور",
+    password: "كلمة مرور ولي الأمر",
     passwordHint: "٨ أحرف على الأقل",
     childName: "اسم الطفل",
     username: "اسم مستخدم مميز (ID)",
@@ -25,7 +25,7 @@ const text = {
     both: "كلاهما",
     grade4: "الصف الرابع",
     grade5: "الصف الخامس",
-    identifier: "البريد الإلكتروني أو اسم المستخدم",
+    identifier: "بريد ولي الأمر أو اسم مستخدم الطفل",
     show: "إظهار",
     hide: "إخفاء",
     taken: "اسم المستخدم مستخدم، جرّبي اسماً آخر",
@@ -42,7 +42,7 @@ const text = {
       username_taken: "اسم المستخدم مستخدم، جرّبي اسماً آخر",
       generic: "حدث خطأ، حاولي مرة أخرى",
     },
-    tagline: "منصة تعليمية بالصوت للأطفال ذوي عسر القراءة أو الإعاقة البصرية",
+    tagline: "منصة تعليمية للأطفال ذوي عسر القراءة أو الإعاقة البصرية",
     lang: "English",
   },
   en: {
@@ -56,7 +56,7 @@ const text = {
     childSection: "Child details",
     parentName: "Parent name",
     email: "Email",
-    password: "Password",
+    password: "Parent password",
     passwordHint: "At least 8 characters",
     childName: "Child name",
     username: "Unique username (ID)",
@@ -68,7 +68,7 @@ const text = {
     both: "Both",
     grade4: "Grade 4",
     grade5: "Grade 5",
-    identifier: "Email or username",
+    identifier: "Parent email or child username",
     show: "Show",
     hide: "Hide",
     taken: "This username is taken",
@@ -85,7 +85,7 @@ const text = {
       username_taken: "This username is taken",
       generic: "Something went wrong, please try again",
     },
-    tagline: "A voice-first learning platform for children with dyslexia or visual impairment",
+    tagline: "An accessible learning platform for children with dyslexia or visual impairment",
     lang: "العربية",
   },
 };
@@ -106,7 +106,12 @@ function PasswordField({ t, label, value, onChange, autoComplete, hint }) {
           onChange={(e) => onChange(e.target.value)}
           autoComplete={autoComplete}
         />
-        <button type="button" className="text-link" onClick={() => setShown(!shown)} aria-pressed={shown}>
+        <button
+          type="button"
+          className="text-link"
+          onClick={() => setShown(!shown)}
+          aria-pressed={shown}
+        >
           {shown ? t.hide : t.show}
         </button>
       </span>
@@ -148,12 +153,20 @@ export default function AuthScreen({ onAuthed }) {
     if (!u) return setUsernameState("idle");
     if (!USERNAME_RE.test(u)) return setUsernameState("bad");
     setUsernameState("checking");
+    let current = true;
     const id = setTimeout(() => {
       checkUsername(u)
-        .then((r) => setUsernameState(r.available ? "free" : "taken"))
-        .catch(() => setUsernameState("idle"));
+        .then((r) => {
+          if (current) setUsernameState(r.available ? "free" : "taken");
+        })
+        .catch(() => {
+          if (current) setUsernameState("idle");
+        });
     }, 350);
-    return () => clearTimeout(id);
+    return () => {
+      current = false;
+      clearTimeout(id);
+    };
   }, [form.username, mode]);
 
   const switchMode = (next) => {
@@ -164,9 +177,12 @@ export default function AuthScreen({ onAuthed }) {
   const submit = async (e) => {
     e.preventDefault();
     setError("");
-    if (mode === "signup" && usernameState !== "free") {
+    if (
+      mode === "signup" &&
+      (usernameState === "taken" || !USERNAME_RE.test(form.username.replace("@", "").trim()))
+    ) {
       if (usernameState === "taken") setError(t.errors.username_taken);
-      else if (usernameState === "bad") setError(t.badUsername);
+      else setError(t.badUsername);
       return;
     }
     setBusy(true);
@@ -177,6 +193,7 @@ export default function AuthScreen({ onAuthed }) {
               parentName: form.parentName.trim(),
               email: form.email.trim(),
               password: form.password,
+              lang,
               childName: form.childName.trim(),
               username: form.username.replace("@", "").trim(),
               grade: form.grade,
@@ -213,10 +230,22 @@ export default function AuthScreen({ onAuthed }) {
         </div>
 
         <div className="modal-tabs" role="tablist">
-          <button type="button" role="tab" aria-selected={mode === "signin"} className={mode === "signin" ? "active" : ""} onClick={() => switchMode("signin")}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "signin"}
+            className={mode === "signin" ? "active" : ""}
+            onClick={() => switchMode("signin")}
+          >
             {t.signIn}
           </button>
-          <button type="button" role="tab" aria-selected={mode === "signup"} className={mode === "signup" ? "active" : ""} onClick={() => switchMode("signup")}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "signup"}
+            className={mode === "signup" ? "active" : ""}
+            onClick={() => switchMode("signup")}
+          >
             {t.signUp}
           </button>
         </div>
@@ -237,7 +266,13 @@ export default function AuthScreen({ onAuthed }) {
                   dir="ltr"
                 />
               </label>
-              <PasswordField t={t} label={t.password} value={form.password} onChange={set("password")} autoComplete="current-password" />
+              <PasswordField
+                t={t}
+                label={t.password}
+                value={form.password}
+                onChange={set("password")}
+                autoComplete="current-password"
+              />
             </>
           ) : (
             <>
@@ -245,20 +280,43 @@ export default function AuthScreen({ onAuthed }) {
                 <legend>{t.parentSection}</legend>
                 <label>
                   {t.parentName}
-                  <input required value={form.parentName} onChange={(e) => set("parentName")(e.target.value)} autoComplete="name" />
+                  <input
+                    required
+                    value={form.parentName}
+                    onChange={(e) => set("parentName")(e.target.value)}
+                    autoComplete="name"
+                  />
                 </label>
                 <label>
                   {t.email}
-                  <input type="email" required value={form.email} onChange={(e) => set("email")(e.target.value)} autoComplete="email" dir="ltr" />
+                  <input
+                    type="email"
+                    required
+                    value={form.email}
+                    onChange={(e) => set("email")(e.target.value)}
+                    autoComplete="email"
+                    dir="ltr"
+                  />
                 </label>
-                <PasswordField t={t} label={t.password} value={form.password} onChange={set("password")} autoComplete="new-password" hint={t.passwordHint} />
+                <PasswordField
+                  t={t}
+                  label={t.password}
+                  value={form.password}
+                  onChange={set("password")}
+                  autoComplete="new-password"
+                  hint={t.passwordHint}
+                />
               </fieldset>
 
               <fieldset>
                 <legend>{t.childSection}</legend>
                 <label>
                   {t.childName}
-                  <input required value={form.childName} onChange={(e) => set("childName")(e.target.value)} />
+                  <input
+                    required
+                    value={form.childName}
+                    onChange={(e) => set("childName")(e.target.value)}
+                  />
                 </label>
                 <label>
                   {t.username}
@@ -274,7 +332,9 @@ export default function AuthScreen({ onAuthed }) {
                   {usernameState === "taken" && <small className="error">{t.taken}</small>}
                   {usernameState === "bad" && <small className="error">{t.badUsername}</small>}
                   {usernameState === "free" && <small className="ok">{t.free}</small>}
-                  {(usernameState === "idle" || usernameState === "checking") && <small className="hint">{t.usernameHint}</small>}
+                  {(usernameState === "idle" || usernameState === "checking") && (
+                    <small className="hint">{t.usernameHint}</small>
+                  )}
                 </label>
                 <div className="two-fields">
                   <label>
@@ -286,7 +346,10 @@ export default function AuthScreen({ onAuthed }) {
                   </label>
                   <label>
                     {t.access}
-                    <select value={form.accessibility} onChange={(e) => set("accessibility")(e.target.value)}>
+                    <select
+                      value={form.accessibility}
+                      onChange={(e) => set("accessibility")(e.target.value)}
+                    >
                       <option value="dyslexia">{t.dyslexia}</option>
                       <option value="blind">{t.blind}</option>
                       <option value="both">{t.both}</option>
@@ -308,7 +371,11 @@ export default function AuthScreen({ onAuthed }) {
 
         <p className="auth-switch">
           {mode === "signin" ? t.noAccount : t.haveAccount}{" "}
-          <button type="button" className="text-link" onClick={() => switchMode(mode === "signin" ? "signup" : "signin")}>
+          <button
+            type="button"
+            className="text-link"
+            onClick={() => switchMode(mode === "signin" ? "signup" : "signin")}
+          >
             {mode === "signin" ? t.signUp : t.signIn}
           </button>
         </p>

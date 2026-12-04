@@ -9,13 +9,19 @@ WS /ws/sessions/{id}?token=<child_jwt>
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+import asyncio
+import json
+
+from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
+from starlette.websockets import WebSocketState
 
 from backend.app.core.dependencies import decode_ws_token
 from backend.app.core.websocket_manager import manager
 from backend.app.db.models.child import Child
-from backend.app.db.models.english_session import EnglishSession, SessionParticipant
+from backend.app.db.models.english_session import EnglishSession
+from backend.app.api.sessions import get_room_pair, is_member, require_online_pair
+from backend.app.core.errors import ApiError
 from backend.app.db.models.friend import Friendship
 from backend.app.db.session import get_session
 from backend.app.services.ai_runtime import get_ai_runtime
@@ -26,6 +32,7 @@ from backend.app.services.session_ai_service import (
 )
 
 router = APIRouter()
+room_locks: dict[str, asyncio.Lock] = {}
 
 
 def _friend_ids(db: Session, child_id: int) -> list[int]:
@@ -90,13 +97,15 @@ async def ws_presence(ws: WebSocket, token: str = Query(...)):
     except WebSocketDisconnect:
         pass
     finally:
-        manager.disconnect_presence(child_id)
-        db2 = get_session()
-        try:
-            offline_friend_ids = _friend_ids(db2, child_id)
-        finally:
-            db2.close()
-        await manager.notify_presence_change(child_id, online=False, friend_ids=offline_friend_ids)
+        manager.disconnect_presence(child_id, ws)
+        if not manager.is_online(child_id):
+            with get_session() as db2:
+                offline_friend_ids = _friend_ids(db2, child_id)
+            await manager.notify_presence_change(child_id, online=False, friend_ids=offline_friend_ids)
+            for sockets in list(manager.sessions.values()):
+                room_socket = sockets.get(child_id)
+                if room_socket:
+                    await manager.close_socket(room_socket, code=4008)
 
 
 # ---------------------------------------------------------------------------
@@ -113,23 +122,16 @@ async def ws_session(session_id: str, ws: WebSocket, token: str = Query(...)):
         db.close()
         return
 
-    # Require existing room and confirmed SessionParticipant membership
-    session_row = db.query(EnglishSession).filter(EnglishSession.id == session_id).first()
-    is_member = (
-        db.query(SessionParticipant)
-        .filter(
-            SessionParticipant.session_id == session_id,
-            SessionParticipant.child_id == child.id,
-        )
-        .first()
-        is not None
-    )
-    if not session_row or not is_member:
-        await ws.close(code=4004 if not session_row else 4003)
+    try:
+        pair = get_room_pair(db, session_id, child.id)
+        require_online_pair(pair)
+        if not is_member(db, session_id, child.id):
+            raise HTTPException(403)
+        session_title = db.get(EnglishSession, session_id).title
+    except (HTTPException, ApiError):
+        await ws.close(code=4003)
         db.close()
         return
-
-    session_title = session_row.title
     db.expunge(child)
     db.close()
 
@@ -148,52 +150,47 @@ async def ws_session(session_id: str, ws: WebSocket, token: str = Query(...)):
     catalog = get_curriculum_catalog()
 
     try:
-        while True:
-            data = await ws.receive_json()
+        while ws.application_state == WebSocketState.CONNECTED:
+            try:
+                data = await ws.receive_json()
+            except json.JSONDecodeError:
+                continue
             if not isinstance(data, dict):
                 continue
             msg_type = data.get("type")
 
             if msg_type == "message":
-                text = (data.get("text") or "").strip()
-                if not text:
+                text = data.get("text")
+                if not isinstance(text, str) or not text.strip() or len(text) > 2000:
                     continue
-                _, room_participants = _room_participants_snapshot(session_id)
-                await broadcast_session_turn(
-                    manager,
-                    runtime,
-                    catalog,
-                    session_id=session_id,
-                    session_title=session_title,
-                    speaker_child=child,
-                    participants=room_participants or [(child.id, child.name)],
-                    text=text,
-                )
+                async with room_locks.setdefault(session_id, asyncio.Lock()):
+                    _, room_participants = _room_participants_snapshot(session_id)
+                    try:
+                        with get_session() as db:
+                            pair = get_room_pair(db, session_id, child.id)
+                            require_online_pair(pair)
+                            if not all(is_member(db, session_id, member) for member in (pair.host_id, pair.friend_id)):
+                                raise HTTPException(403)
+                        if len(room_participants) != 2:
+                            raise HTTPException(409)
+                    except (HTTPException, ApiError):
+                        await ws.send_json({"type": "error", "code": "friend_unavailable"})
+                        continue
+                    await broadcast_session_turn(
+                        manager, runtime, catalog, session_id=session_id,
+                        session_title=session_title, speaker_child=child,
+                        participants=room_participants, text=text.strip(),
+                    )
 
             elif msg_type == "voice":
-                await manager.broadcast_to_session(session_id, {"type": "ai_typing", "value": True})
-                await manager.broadcast_to_session(
-                    session_id,
-                    {
-                        "type": "message",
-                        "from": {"id": 0, "name": "Wusool AI", "isAI": True},
-                        "text": "Voice transcription is not enabled yet. Please send a text message!",
-                        "audioUrl": None,
-                    },
-                )
-                await manager.broadcast_to_session(session_id, {"type": "ai_typing", "value": False})
+                await ws.send_json({"type": "error", "code": "voice_unavailable"})
 
     except WebSocketDisconnect:
         pass
     finally:
-        manager.disconnect_session(session_id, child.id)
-        if manager.session_participant_count(session_id) == 0:
-            clear_room_history(session_id)
-        await manager.broadcast_to_session(
-            session_id,
-            {"type": "left", "user": {"id": child.id, "name": child.name}},
-        )
-        updated_people, _ = _room_participants_snapshot(session_id)
-        await manager.broadcast_to_session(
-            session_id, {"type": "participants", "list": updated_people}
-        )
+        if manager.disconnect_session(session_id, child.id, ws):
+            if manager.session_participant_count(session_id) == 0:
+                clear_room_history(session_id)
+                room_locks.pop(session_id, None)
+            updated_people, _ = _room_participants_snapshot(session_id)
+            await manager.broadcast_to_session(session_id, {"type": "participants", "list": updated_people})

@@ -78,11 +78,12 @@ class Settings:
     frontend_origin: str = os.getenv("FRONTEND_ORIGIN", "")
     cors_origins: list[str] = _env_csv(
         "CORS_ORIGINS",
-        [os.getenv("FRONTEND_ORIGIN")] if os.getenv("FRONTEND_ORIGIN") else [],
+        [os.getenv("FRONTEND_ORIGIN")] if os.getenv("FRONTEND_ORIGIN") else
+        (["http://localhost:5173", "http://127.0.0.1:5173"] if environment == "development" else []),
     )
 
     # Database
-    database_url: str = os.getenv("DATABASE_URL", "")
+    database_url: str = os.getenv("DATABASE_URL", f"sqlite:///{PROJECT_ROOT / 'wusool.db'}" if environment == "development" else "")
 
     # JWT & Admin
     jwt_secret_key: str = os.getenv("JWT_SECRET_KEY", "CHANGE-ME")
@@ -103,7 +104,7 @@ class Settings:
     ]
 
     # AI Core / Ollama
-    ollama_base_url: str = os.getenv("WUSOOL_OLLAMA_BASE_URL", "")
+    ollama_base_url: str = os.getenv("WUSOOL_OLLAMA_BASE_URL") or "http://localhost:11434"
     ollama_model: str = os.getenv("WUSOOL_OLLAMA_MODEL", "qwen3:1.7b")
     ollama_timeout: float = float(os.getenv("WUSOOL_OLLAMA_TIMEOUT", "90"))
     ollama_think: bool = _env_bool("WUSOOL_OLLAMA_THINK", False)

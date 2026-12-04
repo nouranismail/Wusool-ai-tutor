@@ -32,3 +32,11 @@ class SessionParticipant(Base):
         index=True,
     )
     joined_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class SessionInvitation(Base):
+    __tablename__ = "session_invitations"
+
+    session_id = Column(String(100), ForeignKey("english_sessions.id", ondelete="CASCADE"), primary_key=True)
+    host_id = Column(Integer, ForeignKey("children.id", ondelete="CASCADE"), nullable=False)
+    friend_id = Column(Integer, ForeignKey("children.id", ondelete="CASCADE"), nullable=False)

@@ -16,6 +16,7 @@ class QuizGenerateRequest(StrictModel):
     rag_top_k: int | None = Field(default=None, ge=1, le=20)
     number_of_questions: int = Field(default=5, ge=1, le=15)
     difficulty: Literal["easy", "medium", "mixed"] = "mixed"
+    previous_explanation: str | None = None
 
     @model_validator(mode="after")
     def _ensure_context_or_rag(self):

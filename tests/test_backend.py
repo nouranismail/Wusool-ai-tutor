@@ -39,6 +39,7 @@ warnings.filterwarnings("ignore", category=DeprecationWarning, module="starlette
 from starlette.testclient import TestClient  # noqa: E402
 
 from backend.main import app  # noqa: E402
+from backend.app.services.ai_runtime import AIRuntime, get_ai_runtime  # noqa: E402
 
 client = TestClient(app, raise_server_exceptions=True)
 
@@ -82,13 +83,21 @@ class TestAskEndpointSuccess(unittest.TestCase):
     """POST /v1/ask – successful educational question flow."""
 
     _VALID_PAYLOAD = {
-        "question": "ما هو الحاسوب؟",
-        "grade": "3",
-        "subject": "cs",
+        "question": "أجهزة الحاسب",
+        "grade": "4",
+        "subject": "ict",
         "language": "ar",
         "input_mode": "text",
         "mode": "explain",
     }
+
+    def setUp(self) -> None:
+        class TutorLLM:
+            async def generate_json(self, system, prompt):
+                return {"message": "Let's learn together.", "intent": "explain", "next_step": "continue"}
+
+        app.dependency_overrides[get_ai_runtime] = lambda: AIRuntime.from_settings(llm=TutorLLM())
+        self.addCleanup(app.dependency_overrides.pop, get_ai_runtime)
 
     def _ask(self, payload: dict) -> tuple:
         response = client.post("/v1/ask", json=payload)
@@ -121,11 +130,6 @@ class TestAskEndpointSuccess(unittest.TestCase):
         self.assertIsNotNone(data["latency_ms"])
         self.assertGreaterEqual(data["latency_ms"], 0)
 
-    def test_no_sources_when_no_subject_or_grade(self) -> None:
-        payload = {"question": "كم يساوي 2 زائد 2؟"}
-        _, data = self._ask(payload)
-        self.assertEqual(data["sources"], [])
-
     def test_all_modes_accepted(self) -> None:
         modes = ["explain", "simplify", "summarize", "quiz", "repeat"]
         for mode in modes:
@@ -133,13 +137,13 @@ class TestAskEndpointSuccess(unittest.TestCase):
                 payload = {**self._VALID_PAYLOAD, "mode": mode}
                 code, data = self._ask(payload)
                 self.assertEqual(code, 200)
-                self.assertIn(mode.upper(), data["answer"])
+                self.assertTrue(data["answer"])
 
     def test_voice_input_mode(self) -> None:
         payload = {**self._VALID_PAYLOAD, "input_mode": "voice"}
         code, data = self._ask(payload)
-        self.assertEqual(code, 200)
-        self.assertEqual(data["status"], "success")
+        self.assertEqual(code, 501)
+        self.assertEqual(data["code"], "voice_unavailable")
 
     def test_default_language_arabic(self) -> None:
         """When language is omitted it defaults to 'ar' – request must still succeed."""

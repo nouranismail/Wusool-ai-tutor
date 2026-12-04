@@ -136,15 +136,13 @@ class AIRuntime:
         llm: LLMService | None = None,
         rag: RAGRetriever | None = None,
     ) -> AIRuntime:
-        if llm is None and not settings.ollama_base_url:
-            raise RuntimeError(
-                "WUSOOL_OLLAMA_BASE_URL is not configured in the environment or .env file."
-            )
         resolved_llm = llm or OllamaService(
             base_url=settings.ollama_base_url,
             model=settings.ollama_model,
             timeout=settings.ollama_timeout,
             temperature=settings.temperature,
+            think=settings.ollama_think,
+            max_tokens=settings.max_tokens,
         )
         resolved_rag = rag or _build_rag_service()
         return cls(
@@ -164,7 +162,7 @@ async def resolve_lesson_context(
     query: str,
     subject: str,
     grade: int,
-    lesson_title: str,
+    lesson_title: str | None,
 ) -> tuple[str | None, list[RetrievedChunk]]:
     """
     Retrieve curriculum context and source citations cleanly, including cross-lingual cases
@@ -198,7 +196,7 @@ async def resolve_lesson_context(
     # Search RAG without forcing UI language so English textbooks still match Arabic UI queries.
     search_resp = await runtime.rag.retrieve(
         RAGSearchRequest(
-            query=query.strip() or lesson_title,
+            query=query.strip() or lesson_title or subject,
             subject=to_ai_subject(subject),  # type: ignore[arg-type]
             grade=grade if grade in (4, 5) else None,
             language=None,

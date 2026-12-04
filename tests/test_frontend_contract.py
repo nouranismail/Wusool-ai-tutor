@@ -1,7 +1,7 @@
 """
 Frontend <-> backend contract tests.
 
-Every request mirrors what the React app (`wosol-2/wosol/src/api/*.js`)
+Every request mirrors what the React app (`frontend/src/api/*.js`)
 actually sends, and verifies every response field and error code the UI reads,
 using real `ai_core` engines + `CurriculumCatalog` backed by `SmartFakeLLM`.
 
@@ -187,6 +187,20 @@ class TestAuthContract(_ContractTestBase):
         )
         self.assertEqual(ok.status_code, 201, ok.text)
         self.assertEqual(ok.json()["username"], "kid_8b")
+        sibling_id = ok.json()["id"]
+        children = self.client.get("/api/children", headers=auth(token)).json()
+        self.assertEqual([c["username"] for c in children], ["kid_8", "kid_8b"])
+        for ident, username in (("parent8@example.com", "kid_8"), ("kid_8b", "kid_8b")):
+            logged_in = self.client.post("/api/auth/login", json={"identifier": ident, "password": PW})
+            self.assertEqual(logged_in.json()["user"]["username"], username)
+        switch_path = f"/api/auth/children/{sibling_id}/select"
+        parent_token = logged_in.json()["parentToken"]
+        self.assertEqual(self.client.post(switch_path, headers=auth(parent_token), json={}).status_code, 422)
+        self.assertEqual(self.client.post(switch_path, headers=auth(token), json={"parentPassword": "wrong"}).status_code, 401)
+        switched = self.client.post(switch_path, headers=auth(token), json={"parentPassword": PW})
+        self.assertEqual(self.client.get("/api/me", headers=auth(switched.json()["token"])).json()["id"], sibling_id)
+        foreign_token = self.register(81).json()["token"]
+        self.assertEqual(self.client.post(switch_path, headers=auth(foreign_token), json={"parentPassword": PW}).status_code, 404)
 
     def test_save_settings(self) -> None:
         token = self.register(9).json()["token"]
@@ -197,12 +211,20 @@ class TestAuthContract(_ContractTestBase):
         )
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual((r.json()["lang"], r.json()["highContrast"]), ("en", True))
+        parent = {"name": "Updated name", "parentPassword": PW}
+        self.assertEqual(self.client.patch("/api/parent/settings", headers=auth(token), json={**parent, "parentPassword": "wrong"}).status_code, 401)
+        saved = self.client.patch("/api/parent/settings", headers=auth(token), json=parent)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(self.client.get("/api/me", headers=auth(token)).json()["parent"]["name"], parent["name"])
 
 
 class TestStudyContract(_ContractTestBase):
-    def test_study_flow_chat_progress_and_builtin_learning(self) -> None:
+    def test_study_flow_chat_and_progress(self) -> None:
         token = self.register(20).json()["token"]
         h = auth(token)
+        catalog = self.client.get("/api/study/catalog", headers=h).json()
+        self.assertEqual({lesson["subject"] for lesson in catalog}, {"ict", "english", "science"})
+        self.assertTrue(all("Prim5" not in lesson["id"] for lesson in catalog))
 
         r = self.client.post(
             "/api/study/lesson",
@@ -232,7 +254,7 @@ class TestStudyContract(_ContractTestBase):
         # Frontend reads q.id and posts to /exercises/:id/check
         qs = self.client.post(
             "/api/study/exercises",
-            json={"lessonId": "animals", "subject": "english", "lang": "en"},
+            json={"lessonId": lesson_id, "subject": "ict", "lang": "ar"},
             headers=h,
         )
         self.assertEqual(qs.status_code, 200, qs.text)
@@ -243,28 +265,25 @@ class TestStudyContract(_ContractTestBase):
             self.assertIn("options", q)
             self.assertNotIn("expected_answer", q)
         chk = self.client.post(
-            f"/api/exercises/{questions[0]['id']}/check", json={"answerId": "a"}, headers=h
+            f"/api/exercises/{questions[0]['id']}/check", json={"answerId": "a", "activeSeconds": 60}, headers=h
         )
         self.assertEqual(chk.status_code, 200)
         self.assertTrue(chk.json()["correct"])
 
-        # Built-in Learning page check ("ict-ex-1")
-        builtin_chk = self.client.post(
-            "/api/exercises/ict-ex-1/check", json={"answerId": "server"}, headers=h
-        )
-        self.assertEqual(builtin_chk.status_code, 200, builtin_chk.text)
-        self.assertIn("correct", builtin_chk.json())
+        # Retrying a checked exercise does not increment counters twice.
+        self.client.post(f"/api/exercises/{questions[0]['id']}/check", json={"answerId": "a", "activeSeconds": 60}, headers=h)
 
         # Chat + history asked by lessonId (App.jsx / api/chat.js)
         c = self.client.post(
             "/api/chat/messages",
-            json={"message": "hi", "lessonId": "ict-lesson-3", "lang": "en"},
+            json={"message": "Could you explain the lesson again?", "lessonId": lesson_id, "lang": "ar"},
             headers=h,
         )
         self.assertEqual(c.status_code, 200, c.text)
         self.assertTrue(c.json()["reply"] and c.json()["conversationId"])
-        hist = self.client.get("/api/chat/history", params={"lessonId": "ict-lesson-3"}, headers=h)
-        self.assertEqual([m["from"] for m in hist.json()], ["user", "ai"])
+        hist = self.client.get("/api/chat/history", params={"lessonId": lesson_id, "includeThread": True}, headers=h)
+        self.assertEqual(hist.json()["conversationId"], c.json()["conversationId"])
+        self.assertEqual([m["from"] for m in hist.json()["messages"]], ["user", "ai"])
         self.assertEqual(
             self.client.get("/api/chat/history", params={"lessonId": "never"}, headers=h).json(),
             [],
@@ -275,13 +294,16 @@ class TestStudyContract(_ContractTestBase):
             self.assertEqual(
                 self.client.post(
                     "/api/progress/activities",
-                    json={"activityId": "flow:ict:ict-1:explain"},
+                    json={"activityId": f"lesson:{lesson_id}", "activeSeconds": 120},
                     headers=h,
                 ).status_code,
                 204,
             )
         p = self.client.get("/api/progress", headers=h).json()
-        self.assertEqual(p["activities"], ["flow:ict:ict-1:explain"])
+        self.assertEqual(p["activities"], [f"exercise:{questions[0]['id']}", f"lesson:{lesson_id}"])
+        self.assertEqual((p["lessons"], p["exercises"], p["hours"]), (1, 1, 0.05))
+        unstudied = next(item["id"] for item in catalog if item["id"] != lesson_id)
+        self.assertEqual(self.client.post("/api/progress/activities", headers=h, json={"activityId": f"lesson:{unstudied}"}).status_code, 404)
 
 
 class TestSocialContract(_ContractTestBase):
@@ -314,16 +336,15 @@ class TestSocialContract(_ContractTestBase):
 
     def test_1_friend_request_flow(self) -> None:
         a, b = auth(self.a), auth(self.b)
-        sent = self.client.post("/api/friends/requests", json={"username": "KID_32"}, headers=a)
+        path = "/api/friends/requests"
+        self.assertEqual(self.client.post(path, json={"username": "KID_32"}, headers=a).status_code, 422)
+        bad_send = self.client.post(path, json={"username": "KID_32", "parentPassword": "wrong"}, headers=a)
+        self.assertEqual((bad_send.status_code, bad_send.json()["code"]), (401, "wrong_parent_password"))
+        self.assertEqual(self.client.get(path, headers=b).json(), [])
+        sent = self.client.post(path, json={"username": "KID_32", "parentPassword": PW}, headers=a)
         self.assertEqual(sent.status_code, 201, sent.text)
         req_id = sent.json()["id"]
-
-        r1 = self.client.post(
-            f"/api/friends/requests/{req_id}/parent-approve",
-            json={"parentPassword": PW},
-            headers=a,
-        )
-        self.assertEqual(r1.json()["status"], "pending_recipient_parent", r1.text)
+        self.assertEqual(sent.json()["status"], "pending_recipient_parent")
 
         inbox = self.client.get("/api/friends/requests", headers=b).json()
         self.assertEqual(len(inbox), 1)
@@ -349,8 +370,7 @@ class TestSocialContract(_ContractTestBase):
 
     def test_2_decline(self) -> None:
         a, c = auth(self.a), auth(self.c)
-        req_id = self.client.post("/api/friends/requests", json={"username": "kid_33"}, headers=a).json()["id"]
-        self.client.post(f"/api/friends/requests/{req_id}/parent-approve", json={"parentPassword": PW}, headers=a)
+        req_id = self.client.post("/api/friends/requests", json={"username": "kid_33", "parentPassword": PW}, headers=a).json()["id"]
         self.assertEqual(len(self.client.get("/api/friends/requests", headers=c).json()), 1)
         d = self.client.post(f"/api/friends/requests/{req_id}/decline", headers=c)
         self.assertEqual(d.status_code, 200, d.text)
@@ -360,12 +380,11 @@ class TestSocialContract(_ContractTestBase):
         a = auth(self.a)
         listing = self.client.get("/api/sessions", headers=a)
         self.assertEqual(listing.status_code, 200)
-        self.assertEqual(self.client.post("/api/sessions/space/join", headers=a).json()["roomId"], "space")
+        self.assertEqual(listing.json(), [])
+        self.assertEqual(self.client.post("/api/sessions/space/join", headers=a).status_code, 404)
 
         ok = self.client.post("/api/sessions/private", json={"usernames": ["kid_32"]}, headers=a)
-        self.assertEqual(ok.status_code, 201, ok.text)
-        self.assertTrue(ok.json()["id"].startswith("private-"))
-        self.assertTrue(ok.json()["title"])
+        self.assertEqual((ok.status_code, ok.json()["code"]), (409, "friend_offline"))
         self.assertEqual(
             self.client.post("/api/sessions/private", json={"usernames": ["kid_33"]}, headers=a).status_code,
             403,
@@ -387,7 +406,9 @@ class TestSocialContract(_ContractTestBase):
                 self.assertEqual(ev, {"type": "presence", "userId": self.a_id, "online": True})
                 self.assertTrue([f for f in self.client.get("/api/friends", headers=b).json() if f["online"]])
 
-                made = self.client.post("/api/sessions/private", json={"usernames": ["kid_32"]}, headers=a).json()
+                created = self.client.post("/api/sessions/private", json={"usernames": ["kid_32"]}, headers=a)
+                self.assertEqual(created.status_code, 201, created.text)
+                made = created.json()
                 inv = ws_b.receive_json()
                 self.assertEqual(inv["type"], "invitation")
                 self.assertEqual(inv["sessionId"], made["id"])
@@ -401,12 +422,16 @@ class TestSocialContract(_ContractTestBase):
                 self.assertEqual(r.status_code, 200, r.text)
                 self.assertEqual(ws_b.receive_json()["type"], "invitation")
 
-                self.assertEqual(self.client.post(f"/api/sessions/{made['id']}/join", headers=b).status_code, 200)
+                join_url = f"/api/sessions/{made['id']}/join"
+                self.assertEqual(self.client.post(join_url, headers=auth(self.c)).status_code, 404)
+                self.assertEqual(self.client.post(join_url, headers=b).status_code, 200)
                 room = f"/ws/sessions/{made['id']}"
                 with self.client.websocket_connect(f"{room}?token={self.a}") as ra:
                     first = ra.receive_json()
                     self.assertEqual(first["type"], "participants")
                     self.assertEqual([p["name"] for p in first["list"]], ["Child 31", "Wusool AI"])
+                    ra.send_json({"type": "message", "text": "Hello"})
+                    self.assertEqual(ra.receive_json()["code"], "friend_unavailable")
                     with self.client.websocket_connect(f"{room}?token={self.b}") as rb:
                         both = rb.receive_json()
                         self.assertEqual(both["type"], "participants")
@@ -437,21 +462,25 @@ class TestSocialContract(_ContractTestBase):
 
         self.assertFalse([f for f in self.client.get("/api/friends", headers=b).json() if f["online"]])
 
-    def test_5_room_voice_reaches_websocket(self) -> None:
-        a, b = auth(self.a), auth(self.b)
-        made = self.client.post("/api/sessions/private", json={"usernames": ["kid_32"]}, headers=a).json()
-        self.client.post(f"/api/sessions/{made['id']}/join", headers=b)
-        with self.client.websocket_connect(f"/ws/sessions/{made['id']}?token={self.b}") as rb:
-            self.assertEqual(rb.receive_json()["type"], "participants")
-            r = self.client.post(
-                f"/api/sessions/{made['id']}/voice",
-                files={"audio": ("s.webm", b"x", "audio/webm")},
-                headers=a,
-            )
-            self.assertEqual(r.status_code, 204, r.text)
-            self.assertEqual(rb.receive_json()["type"], "message")
-            self.assertEqual(rb.receive_json(), {"type": "ai_typing", "value": True})
-            self.assertTrue(rb.receive_json()["from"]["isAI"])
+    def test_5_voice_contracts_are_explicitly_unavailable(self) -> None:
+        a = auth(self.a)
+        self.assertFalse(any(self.client.get("/api/voice/capabilities", headers=a).json().values()))
+        for path in ("stt", "chat"):
+            r = self.client.post(f"/api/voice/{path}", files={"audio": ("s.webm", b"x", "audio/webm")}, headers=a)
+            self.assertEqual((r.status_code, r.json()["code"]), (501, "voice_unavailable"))
+        r = self.client.post("/api/voice/tts", json={"text": "Hello", "lang": "en"}, headers=a)
+        self.assertEqual((r.status_code, r.json()["code"]), (501, "voice_unavailable"))
+
+    def test_6_cancel_requests_and_remove_friend(self) -> None:
+        a, c = auth(self.a), auth(self.c)
+        path = "/api/friends/requests"
+        req = self.client.post(path, json={"username": "kid_33", "parentPassword": PW}, headers=a).json()
+        self.assertEqual(self.client.delete(f"{path}/{req['id']}", headers=c).status_code, 404)
+        self.assertEqual(self.client.delete(f"{path}/{req['id']}", headers=a).status_code, 204)
+        self.assertEqual(self.client.get(path, headers=c).json(), [])
+        self.assertEqual(self.client.get(f"{path}/all", headers=a).json()["sent"], [])
+        self.assertEqual(self.client.delete(f"/api/friends/{self.b_id}", headers=a).status_code, 204)
+        self.assertEqual(self.client.get("/api/friends", headers=auth(self.b)).json(), [])
 
 
 if __name__ == "__main__":

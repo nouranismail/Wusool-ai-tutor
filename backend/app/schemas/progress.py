@@ -1,5 +1,5 @@
 from __future__ import annotations
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class ProgressResponse(BaseModel):
@@ -12,4 +12,5 @@ class ProgressResponse(BaseModel):
 
 
 class RecordActivityRequest(BaseModel):
-    activityId: str
+    activityId: str = Field(min_length=1, max_length=255)
+    activeSeconds: int = Field(default=0, ge=0, le=3600)

@@ -13,6 +13,7 @@ from ai_core.schemas.tutor import TutorRequest
 from backend.app.core.config import settings
 from backend.app.db.models.child import Child
 from backend.app.db.models.conversation import Conversation, Message
+from backend.app.db.models.lesson import LessonExplanation
 from backend.app.schemas.chat import ChatSource, SendMessageResponse
 from backend.app.services.ai_runtime import (
     AIRuntime,
@@ -51,37 +52,43 @@ async def send_chat_message(
     lesson_id: str,
     lang: str,
     conversation_id: str | None,
+    subject: str = "english",
 ) -> SendMessageResponse:
+    student = build_student_context(child, lang)
+    catalog_lesson = catalog.resolve(lesson_id, grade=child.grade) if lesson_id else None
+    canonical_id = catalog_lesson.id if catalog_lesson else lesson_id
+    if lesson_id and catalog_lesson is None:
+        raise ConversationNotFoundError("Lesson not found")
+    subject = catalog_lesson.subject if catalog_lesson else to_ai_subject(subject)
+    scope = canonical_id or f"general:{subject}"
+    lesson_title = catalog_lesson.lesson_title if catalog_lesson else f"General {subject} questions"
     if conversation_id:
         conv = (
             db.query(Conversation)
             .filter(Conversation.id == conversation_id, Conversation.child_id == child.id)
             .first()
         )
-        if not conv:
+        if not conv or conv.lesson_id != scope:
             raise ConversationNotFoundError("Conversation not found")
         conv_id = conv.id
     else:
         conv_id = uuid.uuid4().hex[:12]
-        conv = Conversation(id=conv_id, child_id=child.id, lesson_id=lesson_id)
-        db.add(conv)
-        db.flush()
+        conv = Conversation(id=conv_id, child_id=child.id, lesson_id=scope)
 
     prior_rows = (
         db.query(Message)
         .filter(Message.conversation_id == conv_id)
-        .order_by(Message.id)
+        .order_by(Message.id.desc()).limit(10)
         .all()
     )
     history = [
         {"role": "user" if row.from_role == "user" else "assistant", "content": row.text}
-        for row in prior_rows[-10:]
+        for row in reversed(prior_rows)
     ]
 
-    student = build_student_context(child, lang)
-    catalog_lesson = catalog.resolve(lesson_id, grade=child.grade)
-    subject = catalog_lesson.subject if catalog_lesson else settings.supported_subjects[0]
-    lesson_title = catalog_lesson.lesson_title if catalog_lesson else lesson_id
+    explanation = db.get(LessonExplanation, (child.id, canonical_id, lang)) if catalog_lesson else None
+    if explanation:
+        history.insert(0, {"role": "assistant", "content": "\n".join(s["text"] for s in explanation.sections)[:5000]})
 
     context_text, pre_sources = await resolve_lesson_context(
         runtime=runtime,
@@ -89,7 +96,7 @@ async def send_chat_message(
         query=f"{lesson_title} {message}",
         subject=subject,
         grade=child.grade,
-        lesson_title=lesson_title,
+        lesson_title=catalog_lesson.lesson_title if catalog_lesson else None,
     )
 
     tutor_resp = await runtime.tutor_engine.respond(
@@ -105,6 +112,9 @@ async def send_chat_message(
         )
     )
 
+    if not conversation_id:
+        db.add(conv)
+        db.flush()
     db.add(Message(conversation_id=conv_id, from_role="user", text=message))
     db.add(Message(conversation_id=conv_id, from_role="ai", text=tutor_resp.message))
     db.commit()
@@ -125,7 +135,8 @@ def get_conversation_history(
     *,
     conversation_id: str | None = None,
     lesson_id: str | None = None,
-) -> list[dict[str, str]]:
+    include_thread: bool = False,
+) -> list[dict[str, str]] | dict:
     if conversation_id:
         conv = (
             db.query(Conversation)
@@ -142,7 +153,7 @@ def get_conversation_history(
             .first()
         )
         if not conv:
-            return []
+            return {"conversationId": None, "messages": []} if include_thread else []
     else:
         raise ValueError("Provide lessonId or conversationId")
 
@@ -152,4 +163,5 @@ def get_conversation_history(
         .order_by(Message.id)
         .all()
     )
-    return [{"from": m.from_role, "text": m.text} for m in messages]
+    result = [{"from": m.from_role, "text": m.text} for m in messages]
+    return {"conversationId": conv.id, "messages": result} if include_thread else result

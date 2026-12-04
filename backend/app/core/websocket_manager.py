@@ -16,7 +16,7 @@ from fastapi import WebSocket
 class ConnectionManager:
     def __init__(self) -> None:
         # child_id -> WebSocket
-        self.presence: dict[int, WebSocket] = {}
+        self.presence: dict[int, set[WebSocket]] = {}
         # session_id -> {child_id -> WebSocket}
         self.sessions: dict[str, dict[int, WebSocket]] = {}
 
@@ -26,10 +26,14 @@ class ConnectionManager:
 
     async def connect_presence(self, child_id: int, ws: WebSocket) -> None:
         await ws.accept()
-        self.presence[child_id] = ws
+        self.presence.setdefault(child_id, set()).add(ws)
 
-    def disconnect_presence(self, child_id: int) -> None:
-        self.presence.pop(child_id, None)
+    def disconnect_presence(self, child_id: int, ws: WebSocket) -> None:
+        sockets = self.presence.get(child_id)
+        if sockets is not None:
+            sockets.discard(ws)
+            if not sockets:
+                del self.presence[child_id]
 
     def is_online(self, child_id: int) -> bool:
         return child_id in self.presence
@@ -40,17 +44,11 @@ class ConnectionManager:
         """Push an online-status change to all connected friends."""
         message = {"type": "presence", "userId": child_id, "online": online}
         for fid in friend_ids:
-            ws = self.presence.get(fid)
-            if ws:
-                try:
-                    await ws.send_json(message)
-                except Exception:
-                    pass
+            await self.send_to_child(fid, message)
 
     async def send_to_child(self, child_id: int, message: dict) -> None:
         """Send a message to a specific child's presence socket."""
-        ws = self.presence.get(child_id)
-        if ws:
+        for ws in list(self.presence.get(child_id, ())):
             try:
                 await ws.send_json(message)
             except Exception:
@@ -66,13 +64,25 @@ class ConnectionManager:
         await ws.accept()
         if session_id not in self.sessions:
             self.sessions[session_id] = {}
+        previous = self.sessions[session_id].get(child_id)
         self.sessions[session_id][child_id] = ws
+        if previous:
+            await self.close_socket(previous, code=4000)
 
-    def disconnect_session(self, session_id: str, child_id: int) -> None:
-        if session_id in self.sessions:
+    def disconnect_session(self, session_id: str, child_id: int, ws: WebSocket) -> bool:
+        if self.sessions.get(session_id, {}).get(child_id) is ws:
             self.sessions[session_id].pop(child_id, None)
             if not self.sessions[session_id]:
                 del self.sessions[session_id]
+            return True
+        return False
+
+    @staticmethod
+    async def close_socket(ws: WebSocket, code: int) -> None:
+        try:
+            await ws.close(code=code)
+        except (RuntimeError, OSError):
+            pass
 
     def session_participant_count(self, session_id: str) -> int:
         return len(self.sessions.get(session_id, {}))

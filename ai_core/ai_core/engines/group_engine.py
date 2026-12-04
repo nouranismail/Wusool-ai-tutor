@@ -6,7 +6,7 @@ from ai_core.services.context_builder import (
     resolve_curriculum_context,
 )
 from ai_core.services.rag_service import RAGRetriever
-from ai_core.services.response_parser import validate_response
+from ai_core.services.response_parser import generate_response
 
 
 class GroupEngine:
@@ -41,13 +41,14 @@ class GroupEngine:
             f"LATEST SPEAKER: {request.latest_speaker_id}\n"
             f"LATEST ANSWER: {request.latest_student_answer}\n"
             f"HISTORY: {request.conversation_history}\n"
+            f"Write moderator_message in {'Arabic' if lang == 'ar' else 'English'}, as a direct reply to the students. "
+            "In an English conversation, respond briefly to what they said and ask a simple follow-up. "
             "Return JSON with moderator_message, "
             "action ('acknowledge' | 'invite_peer' | 'explain' | 'ask_followup' | 'redirect' | 'end_turn'), "
             "invited_participant_id, reason. "
             "Only invite an ID from ELIGIBLE PEER IDS. If none are eligible, do not invite anyone."
         )
-        raw = await self.llm.generate_json(build_system(lang, group_prompt(lang)), prompt)
-        result = validate_response(GroupModerationResponse, raw)
+        result = await generate_response(self.llm, GroupModerationResponse, build_system(lang, group_prompt(lang)), prompt)
         if result.invited_participant_id and result.invited_participant_id not in {
             p.participant_id for p in eligible
         }:

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import Literal, Optional
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.app.schemas._validators import clean_email, clean_username, coerce_accessibility
@@ -26,7 +26,7 @@ class ChildRegisterInput(BaseModel):
     name: str = Field(..., min_length=1)
     username: str = Field(..., min_length=3, max_length=20, pattern=r"^[a-z0-9_]+$")
     grade: int
-    lang: str = Field(default="ar")
+    lang: Literal["ar", "en"] = "ar"
     accessibility: AccessibilitySettings = Field(default_factory=AccessibilitySettings)
 
     @field_validator("username", mode="before")
@@ -93,7 +93,11 @@ class LoginRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 class SelectChildRequest(BaseModel):
-    parentPassword: Optional[str] = None
+    parentPassword: str = Field(min_length=1)
+
+
+class ParentSettingsRequest(SelectChildRequest):
+    name: str = Field(min_length=1, max_length=255, pattern=r"\S")
 
 
 # ---------------------------------------------------------------------------

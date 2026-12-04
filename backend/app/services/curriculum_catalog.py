@@ -198,19 +198,22 @@ class CurriculumCatalog:
     ) -> CatalogLesson | None:
         """Resolve either a canonical lesson ID, a built-in alias, or a matching lesson title."""
         self._ensure_loaded()
+        target_subject = normalize_subject(subject) if subject else None
+
+        def matches(lesson: CatalogLesson) -> bool:
+            return (grade is None or lesson.grade == grade) and (target_subject is None or lesson.subject == target_subject)
+
         direct = self._lessons.get(lesson_ref)
         if direct is not None:
-            return direct
+            return direct if matches(direct) else None
 
         alias_map = self._BUILTIN_ALIASES.get(lesson_ref.strip().lower())
         if alias_map:
             target_id = alias_map.get(grade or 4) or next(iter(alias_map.values()))
-            if target_id in self._lessons:
-                return self._lessons[target_id]
+            target = self._lessons.get(target_id)
+            return target if target and matches(target) else None
 
         target_norm = normalize_text(lesson_ref)
-        target_subject = normalize_subject(subject) if subject else None
-
         candidates = self.list_lessons(subject=target_subject, grade=grade)
         for lesson in candidates:
             if normalize_text(lesson.lesson_title) == target_norm:

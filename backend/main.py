@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 
 from backend.app.core.config import settings
 from backend.app.core.errors import ApiError
+from backend.app.services.ai_runtime import LLMError, RAGError
 
 # --- New /api routers ---
 from backend.app.api.auth import router as auth_router
@@ -33,7 +34,7 @@ from backend.app.api.rag import router as rag_router
 # --- WebSocket routers (/ws) ---
 from backend.app.api.websockets import router as ws_router
 
-# --- Legacy /v1 router (kept untouched) ---
+# --- Legacy /v1 tutor contract ---
 from backend.app.api.ask_routes import router as ask_router
 
 logger = logging.getLogger("wusool")
@@ -85,6 +86,16 @@ async def api_error_handler(_: Request, exc: ApiError) -> JSONResponse:
         content={"code": exc.code, "detail": exc.detail},
     )
 
+
+@app.exception_handler(LLMError)
+@app.exception_handler(RAGError)
+async def ai_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.warning("AI service failed for %s: %s", request.url.path, exc)
+    return JSONResponse(status_code=503, content={
+        "code": "ai_unavailable",
+        "detail": "The AI tutor is temporarily unavailable. Please try again.",
+    })
+
 # ---------------------------------------------------------------------------
 # Register routers
 # ---------------------------------------------------------------------------
@@ -101,7 +112,7 @@ app.include_router(rag_router,      prefix="/api", tags=["RAG (Admin)"])
 
 app.include_router(ws_router,       prefix="/ws",  tags=["WebSocket"])
 
-# Legacy endpoint — preserved as-is
+# Legacy text tutor endpoint
 app.include_router(ask_router,      prefix="/v1",  tags=["Legacy v1"])
 
 

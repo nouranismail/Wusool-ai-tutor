@@ -706,6 +706,9 @@ main {
   align-items: center;
   box-shadow: 0 8px 25px rgba(51, 80, 101, 0.05);
 }
+.week-card.learning-summary {
+  grid-template-columns: 1.2fr 1fr;
+}
 .week-intro p {
   font-size: 12px;
   color: var(--muted);
@@ -1138,6 +1141,7 @@ main {
   flex: 0 0 auto;
 }
 .lesson-actions {
+  flex-wrap: wrap;
   border-top: 1px solid var(--line);
   padding: 16px 22px;
   display: flex;
@@ -1309,7 +1313,7 @@ main {
   border-radius: 22px;
   padding: 25px 32px;
   display: grid;
-  grid-template-columns: 1.3fr repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 20px;
   align-items: center;
 }
@@ -1340,6 +1344,10 @@ main {
 }
 .progress-stat b {
   font: 700 21px "Lexend";
+}
+.progress-stat > span:last-child {
+  display: grid;
+  gap: 4px;
 }
 .content-grid {
   display: grid;
@@ -1709,6 +1717,7 @@ main {
   font-weight: 700;
 }
 .form-row select,
+.form-row input,
 .modal-card input,
 .modal-card select {
   width: 100%;
@@ -1759,6 +1768,41 @@ main {
   padding: 30px;
   position: relative;
   box-shadow: 0 25px 70px rgba(11, 31, 47, 0.25);
+}
+dialog.modal-card {
+  position: fixed;
+  margin: auto;
+  width: min(650px, calc(100% - 40px));
+}
+dialog.modal-card.small-modal {
+  max-width: 440px;
+}
+dialog.modal-card::backdrop {
+  background: rgba(19, 42, 59, 0.45);
+  backdrop-filter: blur(4px);
+}
+dialog.modal-card > h2 {
+  padding-inline-end: 30px;
+}
+.friend-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.friend-actions .secondary-btn {
+  flex: 1 1 auto;
+  margin: 0;
+  width: auto;
+}
+.voice-hint {
+  display: block;
+  padding: 0 16px 14px;
+  color: var(--muted);
+}
+.message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .modal-close {
   position: absolute;
@@ -1984,6 +2028,9 @@ main {
   }
   .week-intro {
     grid-column: 1/-1;
+  }
+  .week-card.learning-summary {
+    grid-template-columns: 1fr;
   }
   .week-ring {
     border-inline-start: 0;

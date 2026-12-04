@@ -1,10 +1,8 @@
-// ___ BACKEND — الملف ده هو نقطة الربط الأساسية. كل ملفات src/api/* بتعدّي عليه.
-// 1) غيّري VITE_API_URL / VITE_WS_URL في ملف .env
-// 2) لما الباك يجهز خلّي VITE_USE_MOCK=false
-
-export const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000/api";
-export const WS_BASE = import.meta.env.VITE_WS_URL || "ws://localhost:8000/ws";
-export const USE_MOCK = import.meta.env.VITE_USE_MOCK !== "false";
+export const API_BASE = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "");
+export const WS_BASE = (
+  import.meta.env.VITE_WS_URL ||
+  new URL(API_BASE.replace(/\/api$/, "/ws"), location.href).href.replace(/^http/, "ws")
+).replace(/\/$/, "");
 
 // ___BACKEND (Auth): التوكن بيتخزن بعد تسجيل الدخول (JWT مثلاً). عدّلي المكان/الطريقة لو الباك بيستخدم cookies.
 export const getToken = () => localStorage.getItem("wusool-token");
@@ -23,14 +21,14 @@ export async function request(path, { method = "GET", body, form, signal, raw } 
     signal,
   });
   if (!res.ok) {
-    // التوكن منتهي أو غير صالح -> الفرونت يرجّع المستخدم لشاشة الدخول
-    if (res.status === 401 && token) {
+    const data = await res.json().catch(() => null);
+    if (res.status === 401 && token && token === getToken() && !data?.code) {
       clearToken();
       window.dispatchEvent(new Event("wusool:unauthorized"));
     }
-    const err = new Error(`API ${res.status}`);
+    const err = new Error(typeof data?.detail === "string" ? data.detail : `API ${res.status}`);
     err.status = res.status;
-    err.data = await res.json().catch(() => null);
+    err.data = data;
     throw err;
   }
   if (raw) return res; // للصوت (blob)
@@ -39,8 +37,7 @@ export async function request(path, { method = "GET", body, form, signal, raw } 
 
 // ___BACKEND (Realtime): WebSocket عام. بنستخدمه للـ presence وغرفة الجلسة.
 export function openSocket(path, handlers = {}) {
-  if (USE_MOCK) return { send() {}, close() {} };
-  const ws = new WebSocket(`${WS_BASE}${path}?token=${getToken() || ""}`);
+  const ws = new WebSocket(`${WS_BASE}${path}?token=${encodeURIComponent(getToken() || "")}`);
   ws.onopen = () => handlers.onOpen?.();
   ws.onclose = () => handlers.onClose?.();
   ws.onerror = (e) => handlers.onError?.(e);
@@ -51,5 +48,15 @@ export function openSocket(path, handlers = {}) {
       /* تجاهل رسائل مش JSON */
     }
   };
-  return { send: (obj) => ws.readyState === 1 && ws.send(JSON.stringify(obj)), close: () => ws.close() };
+  return {
+    send(obj) {
+      if (ws.readyState !== WebSocket.OPEN) return false;
+      ws.send(JSON.stringify(obj));
+      return true;
+    },
+    close() {
+      ws.onclose = null;
+      ws.close();
+    },
+  };
 }

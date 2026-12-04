@@ -15,6 +15,11 @@ class LessonRef(BaseModel):
     title: str
 
 
+class CatalogLessonRef(LessonRef):
+    subject: str
+    unit: str | None = None
+
+
 class LessonMatchResponse(BaseModel):
     found: bool
     lesson: Optional[LessonRef] = None
@@ -69,7 +74,8 @@ class LessonContentResponse(BaseModel):
 
 
 class CheckAnswerRequest(BaseModel):
-    answerId: str = Field(..., min_length=1)
+    answerId: str = Field(..., min_length=1, max_length=2000, pattern=r"\S")
+    activeSeconds: int = Field(default=0, ge=0, le=3600)
 
 
 class CheckAnswerResponse(BaseModel):

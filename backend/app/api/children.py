@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import settings
@@ -58,9 +59,13 @@ def add_child(
         read_aloud=acc.readAloud,
     )
     db.add(child)
-    db.flush()
-    db.add(Progress(child_id=child.id))
-    db.commit()
+    try:
+        db.flush()
+        db.add(Progress(child_id=child.id))
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise ApiError(409, "username_taken", "Username already taken") from exc
     db.refresh(child)
 
     return AddChildResponse(

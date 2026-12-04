@@ -28,7 +28,7 @@ class CreatePrivateSessionRequest(BaseModel):
     """
     Accepts `{ title?, usernames: ["sara_speaks", ...] }` as well as legacy `{ title, username }`.
     """
-    title: Optional[str] = None
+    title: Optional[str] = Field(default=None, max_length=120)
     usernames: list[str] = Field(default_factory=list)
     username: Optional[str] = None
 

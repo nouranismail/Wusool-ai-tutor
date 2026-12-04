@@ -16,7 +16,7 @@ from ai_core.schemas.lesson import LessonRequest
 from ai_core.schemas.rag import RAGSearchRequest
 from backend.app.core.config import settings
 from backend.app.db.models.child import Child
-from backend.app.db.models.lesson import Lesson, Question, QuestionOption
+from backend.app.db.models.lesson import Lesson, LessonExplanation, Question, QuestionOption
 from backend.app.schemas.study import (
     CheckAnswerResponse,
     ExercisesResponse,
@@ -30,6 +30,7 @@ from backend.app.schemas.study import (
 )
 from backend.app.services.ai_runtime import (
     AIRuntime,
+    LLMError,
     build_student_context,
     resolve_lesson_context,
     to_ai_subject,
@@ -143,6 +144,8 @@ def _persist_quiz_questions(
             (chr(ord("a") + idx), label) for idx, label in enumerate(raw_choices)
         ]
         correct_opt_id = _match_correct_option_id(indexed_options, item.expected_answer)
+        if correct_opt_id is None:
+            indexed_options = []
 
         db.add(
             Question(
@@ -153,7 +156,7 @@ def _persist_quiz_questions(
                 language=lang,
                 lesson_title=lesson_title,
                 text=item.question,
-                question_type=item.question_type,
+                question_type=item.question_type if indexed_options else "short_answer",
                 expected_answer=item.expected_answer,
                 correct_option_id=correct_opt_id,
                 explanation=item.explanation,
@@ -358,6 +361,8 @@ async def generate_exercises(
         lesson_title=lesson_title,
     )
 
+    saved = db.get(LessonExplanation, (child.id, resolved_lesson_id, student.language))
+    previous_explanation = "\n".join(section["text"] for section in saved.sections)[:5000] if saved else None
     quiz = await runtime.assessment_engine.generate_quiz(
         QuizGenerateRequest(
             student=student,
@@ -367,8 +372,11 @@ async def generate_exercises(
             use_rag=context_text is None,
             rag_top_k=settings.rag_top_k,
             number_of_questions=count,
+            previous_explanation=previous_explanation,
         )
     )
+    if not quiz.questions:
+        raise LLMError("The model did not generate any exercises")
 
     questions = _persist_quiz_questions(
         db,
@@ -378,7 +386,7 @@ async def generate_exercises(
         subject=ai_subject,
         grade=child.grade,
         lang=student.language,
-        questions=quiz.questions,
+        questions=quiz.questions[:count],
     )
     return ExercisesResponse(questions=questions)
 
@@ -394,7 +402,7 @@ async def get_lesson_content(
 ) -> LessonContentResponse:
     student = build_student_context(child, lang)
     catalog_lesson = catalog.resolve(lesson_id, grade=child.grade)
-    db_lesson = db.query(Lesson).filter(Lesson.id == lesson_id).first()
+    db_lesson = db.query(Lesson).filter(Lesson.id == lesson_id, Lesson.grade == child.grade).first()
 
     if catalog_lesson is None and db_lesson is None:
         raise ResourceNotFoundError(f"Lesson '{lesson_id}' not found")
@@ -458,51 +466,6 @@ async def get_lesson_content(
     )
 
 
-_BUILTIN_EXERCISES: dict[str, dict] = {
-    "ict-ex-1": {
-        "lesson_id": "ict-lesson-3",
-        "subject": "ict",
-        "lesson_title": "How does the internet work?",
-        "question": "What do we call the computer that stores a website and sends it to us?",
-        "expected": "Server",
-        "options": {"phone": "Phone", "server": "Server", "keyboard": "Keyboard"},
-        "context": "When we open a website, our device sends a request to a server, which stores the website information and sends it back.",
-    }
-}
-
-
-async def _check_builtin_exercise(
-    runtime: AIRuntime,
-    child: Child,
-    question_id: str,
-    answer_id: str,
-) -> CheckAnswerResponse:
-    spec = _BUILTIN_EXERCISES[question_id]
-    options_map: dict[str, str] = spec["options"]
-    if answer_id not in options_map:
-        raise InvalidSelectionError(
-            f"Option '{answer_id}' does not belong to question '{question_id}'"
-        )
-    student = build_student_context(child, child.lang)
-    eval_result = await runtime.assessment_engine.evaluate(
-        EvaluateAnswerRequest(
-            student=student,
-            subject=to_ai_subject(spec["subject"]),  # type: ignore[arg-type]
-            lesson_title=spec["lesson_title"],
-            question=spec["question"],
-            expected_answer=spec["expected"],
-            student_answer=options_map[answer_id],
-            textbook_context=spec["context"],
-            use_rag=False,
-            question_type="multiple_choice",
-            choices=list(options_map.values()),
-            points=1,
-        )
-    )
-    feedback = runtime.feedback_engine.render(eval_result, student.language)
-    return CheckAnswerResponse(correct=eval_result.is_correct, feedback=feedback)
-
-
 async def check_answer(
     runtime: AIRuntime,
     catalog: CurriculumCatalog,
@@ -513,9 +476,7 @@ async def check_answer(
     answer_id: str,
 ) -> CheckAnswerResponse:
     question = db.query(Question).filter(Question.id == question_id).first()
-    if not question:
-        if question_id in _BUILTIN_EXERCISES:
-            return await _check_builtin_exercise(runtime, child, question_id, answer_id)
+    if not question or question.grade != child.grade:
         raise ResourceNotFoundError(f"Question '{question_id}' not found")
 
     options = (
@@ -533,6 +494,10 @@ async def check_answer(
             )
         student_answer = selected.label
         choice_labels = [opt.label for opt in options]
+        if question.correct_option_id:
+            correct = selected.id == question.correct_option_id
+            prefix = ("إجابة صحيحة!" if correct else "إجابة غير صحيحة.") if question.language == "ar" else ("Correct!" if correct else "Not quite.")
+            return CheckAnswerResponse(correct=correct, feedback=f"{prefix} {question.explanation or question.expected_answer}")
     else:
         student_answer = answer_id
         choice_labels = []

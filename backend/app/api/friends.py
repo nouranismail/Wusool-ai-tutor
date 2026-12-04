@@ -22,6 +22,7 @@ from backend.app.core.errors import ApiError
 from backend.app.core.security import verify_password
 from backend.app.core.websocket_manager import manager as ws_manager
 from backend.app.db.models.child import Child
+from backend.app.db.models.english_session import SessionInvitation, SessionParticipant
 from backend.app.db.models.friend import FriendRequest, Friendship
 from backend.app.schemas.friend import (
     ApproveRejectResponse,
@@ -65,7 +66,7 @@ def _get_pending_for_recipient(db: Session, request_id: int, child_id: int) -> F
         FriendRequest.id == request_id,
         FriendRequest.recipient_id == child_id,
         FriendRequest.status == "pending_recipient_parent",
-    ).first()
+    ).with_for_update().first()
     if not req:
         raise HTTPException(404, "Request not found or not awaiting your approval")
     return req
@@ -152,7 +153,10 @@ def get_friend_requests(
     child: Child = Depends(get_current_child),
     db: Session = Depends(get_db),
 ):
-    sent_rows = db.query(FriendRequest).filter(FriendRequest.sender_id == child.id).all()
+    sent_rows = db.query(FriendRequest).filter(
+        FriendRequest.sender_id == child.id,
+        FriendRequest.status.in_(["pending_sender_parent", "pending_recipient_parent"]),
+    ).order_by(FriendRequest.id).all()
     received_rows = db.query(FriendRequest).filter(
         FriendRequest.recipient_id == child.id,
         FriendRequest.status == "pending_recipient_parent",
@@ -182,27 +186,31 @@ def get_friend_requests(
 @router.post("/friends/requests", response_model=SendFriendRequestResponse, status_code=201)
 def send_friend_request(
     body: SendFriendRequestBody,
-    child: Child = Depends(get_current_child),
+    current: tuple = Depends(get_current_child_with_parent),
     db: Session = Depends(get_db),
 ):
+    child, parent = current
+    if not verify_password(body.parentPassword, parent.hashed_password):
+        raise ApiError(401, "wrong_parent_password", "Incorrect parent password")
     uname = body.username.replace("@", "").strip().lower()
     target = db.query(Child).filter(func.lower(Child.username) == uname).first()
     if not target:
         raise HTTPException(404, "User not found")
     if target.id == child.id:
         raise HTTPException(400, "Cannot send a friend request to yourself")
+    db.query(Child).filter(Child.id.in_([child.id, target.id])).order_by(Child.id).with_for_update().all()
     if _are_friends(db, child.id, target.id):
         raise HTTPException(409, "Already friends")
 
     existing = db.query(FriendRequest).filter(
-        FriendRequest.sender_id == child.id,
-        FriendRequest.recipient_id == target.id,
+        FriendRequest.sender_id.in_([child.id, target.id]),
+        FriendRequest.recipient_id.in_([child.id, target.id]),
         FriendRequest.status.in_(["pending_sender_parent", "pending_recipient_parent"]),
     ).first()
     if existing:
         raise HTTPException(409, "Friend request already pending")
 
-    req = FriendRequest(sender_id=child.id, recipient_id=target.id)
+    req = FriendRequest(sender_id=child.id, recipient_id=target.id, status="pending_recipient_parent")
     db.add(req)
     db.commit()
     db.refresh(req)
@@ -251,7 +259,7 @@ def parent_approve(
     if not verify_password(body.parentPassword, parent.hashed_password):
         raise ApiError(401, "wrong_parent_password", "Incorrect parent password")
 
-    req = db.query(FriendRequest).filter(FriendRequest.id == request_id).first()
+    req = db.query(FriendRequest).filter(FriendRequest.id == request_id).with_for_update().first()
     if not req:
         raise HTTPException(404, "Request not found")
 
@@ -279,7 +287,7 @@ def parent_reject(
     if not verify_password(body.parentPassword, parent.hashed_password):
         raise ApiError(401, "wrong_parent_password", "Incorrect parent password")
 
-    req = db.query(FriendRequest).filter(FriendRequest.id == request_id).first()
+    req = db.query(FriendRequest).filter(FriendRequest.id == request_id).with_for_update().first()
     if not req:
         raise HTTPException(404, "Request not found")
 
@@ -301,18 +309,18 @@ def cancel_friend_request(
     req = db.query(FriendRequest).filter(
         FriendRequest.id == request_id,
         FriendRequest.sender_id == child.id,
-    ).first()
+    ).with_for_update().first()
     if not req:
         raise HTTPException(404, "Request not found")
-    if req.status == "accepted":
-        raise HTTPException(400, "Cannot cancel an accepted request; use remove-friend instead")
+    if req.status not in ("pending_sender_parent", "pending_recipient_parent", "cancelled"):
+        raise HTTPException(409, "Only pending requests can be cancelled")
     req.status = "cancelled"
     db.commit()
     return Response(status_code=204)
 
 
 @router.delete("/friends/{friend_id}", status_code=204)
-def remove_friend(
+async def remove_friend(
     friend_id: int,
     child: Child = Depends(get_current_child),
     db: Session = Depends(get_db),
@@ -323,6 +331,18 @@ def remove_friend(
     ).first()
     if not friendship:
         raise HTTPException(404, "Friendship not found")
+    invitations = db.query(SessionInvitation).filter(
+        ((SessionInvitation.host_id == child.id) & (SessionInvitation.friend_id == friend_id)) |
+        ((SessionInvitation.host_id == friend_id) & (SessionInvitation.friend_id == child.id))
+    ).all()
+    room_ids = [invitation.session_id for invitation in invitations]
+    if room_ids:
+        db.query(SessionParticipant).filter(SessionParticipant.session_id.in_(room_ids)).delete()
+        for invitation in invitations:
+            db.delete(invitation)
     db.delete(friendship)
     db.commit()
+    for room_id in room_ids:
+        for socket in list(ws_manager.sessions.get(room_id, {}).values()):
+            await ws_manager.close_socket(socket, code=4003)
     return Response(status_code=204)

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 
 from backend.app.schemas._validators import clean_username, coerce_accessibility
@@ -11,7 +11,7 @@ class AddChildRequest(BaseModel):
     name: str = Field(..., min_length=1)
     username: str = Field(..., min_length=3, max_length=20, pattern=r"^[a-z0-9_]+$")
     grade: int
-    lang: str = Field(default="ar")
+    lang: Literal["ar", "en"] = "ar"
     accessibility: AccessibilitySettings = Field(default_factory=AccessibilitySettings)
     parentPassword: str
 
@@ -39,7 +39,7 @@ class UpdateSettingsRequest(BaseModel):
     dyslexiaFont: Optional[bool] = None
     highContrast: Optional[bool] = None
     readAloud: Optional[bool] = None
-    lang: Optional[str] = None
+    lang: Literal["ar", "en"] | None = None
 
 
 class UpdateSettingsResponse(BaseModel):

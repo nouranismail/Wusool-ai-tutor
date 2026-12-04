@@ -1,14 +1,5 @@
-"""
-GET  /api/sessions
-POST /api/sessions/{id}/join
-POST /api/sessions/private
-POST /api/sessions/{id}/invitations
-POST /api/sessions/{id}/leave
-POST /api/sessions/{id}/voice
-"""
-from __future__ import annotations
-
-import time
+"""Private, two-child English practice sessions."""
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 from sqlalchemy import func
@@ -16,233 +7,107 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.dependencies import get_current_child, get_db
 from backend.app.core.errors import ApiError
-from backend.app.core.websocket_manager import manager as ws_manager
+from backend.app.core.websocket_manager import manager
 from backend.app.db.models.child import Child
-from backend.app.db.models.english_session import EnglishSession, SessionParticipant
-from backend.app.db.models.friend import Friendship
-from backend.app.schemas.session import (
-    CreatePrivateSessionRequest,
-    CreatePrivateSessionResponse,
-    InviteFriendRequest,
-    InviteFriendResponse,
-    JoinSessionResponse,
-    ParticipantOut,
-    SessionOut,
-)
-from backend.app.services.ai_runtime import AIRuntime, get_ai_runtime
-from backend.app.services.curriculum_catalog import CurriculumCatalog, get_curriculum_catalog
-from backend.app.services.mock_data import mock_stt
-from backend.app.services.session_ai_service import broadcast_session_turn
+from backend.app.db.models.english_session import EnglishSession, SessionInvitation, SessionParticipant
+from backend.app.api.friends import _are_friends
+from backend.app.schemas.session import CreatePrivateSessionRequest, CreatePrivateSessionResponse, InviteFriendRequest, JoinSessionResponse
+from backend.app.api.voice import voice_unavailable
 
 router = APIRouter()
-MAX_HUMAN = 2
-
-_DEFAULT_SESSIONS = [
-    {"id": "space",      "title": "Space Adventure", "title_ar": "مغامرة في الفضاء", "level": "beginner"},
-    {"id": "animals-en", "title": "Animal Kingdom",  "title_ar": "مملكة الحيوانات",  "level": "intermediate"},
-]
 
 
-def _are_friends(db: Session, a: int, b: int) -> bool:
-    return db.query(Friendship).filter(
-        ((Friendship.child_a_id == a) & (Friendship.child_b_id == b)) |
-        ((Friendship.child_a_id == b) & (Friendship.child_b_id == a))
-    ).first() is not None
+def get_room_pair(db: Session, session_id: str, child_id: int) -> SessionInvitation:
+    pair = db.get(SessionInvitation, session_id)
+    if pair is None or child_id not in (pair.host_id, pair.friend_id):
+        raise HTTPException(404, "Private session not found")
+    if not _are_friends(db, pair.host_id, pair.friend_id):
+        raise HTTPException(403, "Only approved friends can join this session")
+    return pair
 
 
-def _participant_count(db: Session, session_id: str) -> int:
-    return db.query(SessionParticipant).filter(
-        SessionParticipant.session_id == session_id
-    ).count()
+def require_online_pair(pair: SessionInvitation) -> None:
+    if not (manager.is_online(pair.host_id) and manager.is_online(pair.friend_id)):
+        raise ApiError(409, "friend_offline", "Both children must be online")
 
 
-def _seed_default_sessions(db: Session) -> None:
-    for s in _DEFAULT_SESSIONS:
-        if not db.query(EnglishSession).filter(EnglishSession.id == s["id"]).first():
-            db.add(EnglishSession(
-                id=s["id"], title=s["title"],
-                title_ar=s["title_ar"], level=s["level"],
-            ))
-    db.commit()
+def is_member(db: Session, session_id: str, child_id: int) -> bool:
+    return db.query(SessionParticipant).filter_by(session_id=session_id, child_id=child_id).first() is not None
 
 
-@router.get("/sessions", response_model=list[SessionOut])
-def list_sessions(
-    child: Child = Depends(get_current_child),
-    db: Session = Depends(get_db),
-):
-    _seed_default_sessions(db)
-    db_sessions = db.query(EnglishSession).filter(EnglishSession.is_private.is_(False)).all()
-    result = []
-    for s in db_sessions:
-        parts = db.query(SessionParticipant).filter(
-            SessionParticipant.session_id == s.id
-        ).all()
-        children = db.query(Child).filter(Child.id.in_([p.child_id for p in parts])).all()
-        result.append(SessionOut(
-            id=s.id, title=s.title, titleAr=s.title_ar,
-            level=s.level, people=len(parts), max=MAX_HUMAN, time="5:00",
-            participants=[ParticipantOut(name=c.name) for c in children],
-        ))
-    return result
+async def notify_invitation(session_id: str, title: str, host: Child, friend_id: int) -> None:
+    await manager.send_to_child(friend_id, {
+        "type": "invitation", "sessionId": session_id, "sessionTitle": title,
+        "from": {"name": host.name, "username": host.username},
+    })
 
 
-@router.post("/sessions/{session_id}/join", response_model=JoinSessionResponse)
-def join_session(
-    session_id: str,
-    child: Child = Depends(get_current_child),
-    db: Session = Depends(get_db),
-):
-    session = db.query(EnglishSession).filter(EnglishSession.id == session_id).first()
-    if not session:
-        raise HTTPException(404, "Session not found")
-
-    already = db.query(SessionParticipant).filter(
-        SessionParticipant.session_id == session_id,
-        SessionParticipant.child_id == child.id,
-    ).first()
-    if not already:
-        if _participant_count(db, session_id) >= MAX_HUMAN:
-            raise HTTPException(400, "Session is full")
-        db.add(SessionParticipant(session_id=session_id, child_id=child.id))
-        db.commit()
-
-    return JoinSessionResponse(roomId=session_id, wsToken=None)
+@router.get("/sessions")
+def list_sessions(child: Child = Depends(get_current_child), db: Session = Depends(get_db)):
+    rows = db.query(EnglishSession, SessionInvitation).join(SessionInvitation).filter(
+        (SessionInvitation.host_id == child.id) | (SessionInvitation.friend_id == child.id)
+    ).order_by(EnglishSession.created_at.desc()).all()
+    return [{"id": room.id, "title": room.title, "people": manager.session_participant_count(room.id), "max": 2}
+            for room, pair in rows if manager.is_online(pair.host_id) and manager.is_online(pair.friend_id)
+            and _are_friends(db, pair.host_id, pair.friend_id)]
 
 
 @router.post("/sessions/private", response_model=CreatePrivateSessionResponse, status_code=201)
-async def create_private_session(
-    body: CreatePrivateSessionRequest,
-    child: Child = Depends(get_current_child),
-    db: Session = Depends(get_db),
-):
-    if len(body.usernames) > MAX_HUMAN - 1:
-        raise ApiError(
-            400,
-            "too_many_invitees",
-            f"A session holds {MAX_HUMAN} children at most — invite {MAX_HUMAN - 1} friend.",
-        )
-
-    invitees: list[Child] = []
-    for uname in body.usernames:
-        invitee = db.query(Child).filter(func.lower(Child.username) == uname).first()
-        if not invitee:
-            raise ApiError(404, "user_not_found", "User not found")
-        if invitee.id == child.id:
-            raise ApiError(400, "cannot_invite_self", "You cannot invite yourself")
-        if not _are_friends(db, child.id, invitee.id):
-            raise ApiError(403, "not_friends", "You can only invite friends to a private session")
-        invitees.append(invitee)
-
-    title = (body.title or "").strip() or "Private group"
-    session_id = f"private-{int(time.time() * 1000)}"
-    session = EnglishSession(
-        id=session_id, title=title, title_ar=title,
-        level="beginner", is_private=True,
-    )
-    db.add(session)
-    db.add(SessionParticipant(session_id=session_id, child_id=child.id))
+async def create_private_session(body: CreatePrivateSessionRequest, child: Child = Depends(get_current_child), db: Session = Depends(get_db)):
+    if len(body.usernames) != 1:
+        raise ApiError(400, "too_many_invitees", "Invite exactly one friend")
+    friend = db.query(Child).filter(func.lower(Child.username) == body.usernames[0]).first()
+    if not friend:
+        raise HTTPException(404, "Friend not found")
+    if friend.id == child.id or not _are_friends(db, child.id, friend.id):
+        raise HTTPException(403, "You can only invite approved friends")
+    session_id = f"private-{uuid4().hex}"
+    pair = SessionInvitation(session_id=session_id, host_id=child.id, friend_id=friend.id)
+    require_online_pair(pair)
+    title = (body.title or "").strip() or "English practice"
+    db.add(EnglishSession(id=session_id, title=title, title_ar=title, is_private=True))
+    db.flush()
+    db.add_all([pair, SessionParticipant(session_id=session_id, child_id=child.id)])
     db.commit()
-
-    for invitee in invitees:
-        await ws_manager.send_to_child(
-            invitee.id,
-            {
-                "type": "invitation",
-                "sessionId": session_id,
-                "sessionTitle": title,
-                "from": {"name": child.name, "username": child.username},
-            },
-        )
-
+    await notify_invitation(session_id, title, child, friend.id)
     return CreatePrivateSessionResponse(id=session_id, title=title)
 
 
-@router.post("/sessions/{session_id}/invitations", response_model=InviteFriendResponse)
-async def invite_to_session(
-    session_id: str,
-    body: InviteFriendRequest,
-    child: Child = Depends(get_current_child),
-    db: Session = Depends(get_db),
-):
-    session = db.query(EnglishSession).filter(EnglishSession.id == session_id).first()
-    if not session:
-        raise HTTPException(404, "Session not found")
-    if _participant_count(db, session_id) >= MAX_HUMAN:
-        raise HTTPException(400, "Session is full")
-    if not _are_friends(db, child.id, body.friendId):
-        raise HTTPException(403, "You can only invite friends")
-    if not ws_manager.is_online(body.friendId):
-        raise HTTPException(400, "Friend is not online")
+@router.post("/sessions/{session_id}/join", response_model=JoinSessionResponse)
+async def join_session(session_id: str, child: Child = Depends(get_current_child), db: Session = Depends(get_db)):
+    pair = get_room_pair(db, session_id, child.id)
+    require_online_pair(pair)
+    if not is_member(db, session_id, child.id):
+        db.add(SessionParticipant(session_id=session_id, child_id=child.id))
+        db.commit()
+    return JoinSessionResponse(roomId=session_id)
 
-    friend = db.query(Child).filter(Child.id == body.friendId).first()
-    if not friend:
-        raise HTTPException(404, "Friend not found")
 
-    await ws_manager.send_to_child(
-        body.friendId,
-        {
-            "type": "invitation",
-            "sessionId": session_id,
-            "sessionTitle": session.title,
-            "from": {"name": child.name, "username": child.username},
-        },
-    )
-    return InviteFriendResponse(ok=True)
+@router.post("/sessions/{session_id}/invitations")
+async def invite_to_session(session_id: str, body: InviteFriendRequest, child: Child = Depends(get_current_child), db: Session = Depends(get_db)):
+    pair = get_room_pair(db, session_id, child.id)
+    if child.id != pair.host_id or body.friendId != pair.friend_id:
+        raise HTTPException(403, "Only the host can resend the existing invitation")
+    require_online_pair(pair)
+    await notify_invitation(session_id, db.get(EnglishSession, session_id).title, child, pair.friend_id)
+    return {"ok": True}
 
 
 @router.post("/sessions/{session_id}/leave", status_code=204)
-def leave_session(
-    session_id: str,
-    child: Child = Depends(get_current_child),
-    db: Session = Depends(get_db),
-):
-    part = db.query(SessionParticipant).filter(
-        SessionParticipant.session_id == session_id,
-        SessionParticipant.child_id == child.id,
-    ).first()
-    if part:
-        db.delete(part)
+async def leave_session(session_id: str, child: Child = Depends(get_current_child), db: Session = Depends(get_db)):
+    pair = db.get(SessionInvitation, session_id)
+    if pair and child.id in (pair.host_id, pair.friend_id):
+        db.query(SessionParticipant).filter_by(session_id=session_id, child_id=child.id).delete()
         db.commit()
+        socket = manager.sessions.get(session_id, {}).get(child.id)
+        if socket:
+            await manager.close_socket(socket, code=1000)
     return Response(status_code=204)
 
 
-@router.post("/sessions/{session_id}/voice", status_code=204)
-async def session_voice(
-    session_id: str,
-    audio: UploadFile = File(...),
-    child: Child = Depends(get_current_child),
-    db: Session = Depends(get_db),
-    runtime: AIRuntime = Depends(get_ai_runtime),
-    catalog: CurriculumCatalog = Depends(get_curriculum_catalog),
-):
-    """
-    Voice message inside a session room.
-    Uses mock STT (deferred until ai_voice is ready), broadcasts the transcript,
-    and triggers the real AI Core English response via the session WebSocket.
-    """
-    await audio.read()
-    transcript = mock_stt("en").text
-
-    session_row = db.query(EnglishSession).filter(EnglishSession.id == session_id).first()
-    session_title = session_row.title if session_row else session_id
-
-    room_ids = list(ws_manager.sessions.get(session_id, {}).keys())
-    room_children = (
-        db.query(Child).filter(Child.id.in_(room_ids)).all()
-        if room_ids
-        else []
-    )
-    participants = [(c.id, c.name) for c in room_children] or [(child.id, child.name)]
-
-    await broadcast_session_turn(
-        ws_manager,
-        runtime,
-        catalog,
-        session_id=session_id,
-        session_title=session_title,
-        speaker_child=child,
-        participants=participants,
-        text=transcript,
-    )
-    return Response(status_code=204)
+@router.post("/sessions/{session_id}/voice", status_code=204, responses={501: {"description": "Voice provider not connected"}})
+async def session_voice(session_id: str, audio: UploadFile = File(...), child: Child = Depends(get_current_child), db: Session = Depends(get_db)):
+    get_room_pair(db, session_id, child.id)
+    if not is_member(db, session_id, child.id):
+        raise HTTPException(403, "Join the session before sending a message")
+    voice_unavailable()

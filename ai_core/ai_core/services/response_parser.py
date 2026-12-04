@@ -1,6 +1,6 @@
 from typing import Any
 from pydantic import BaseModel, ValidationError
-from ai_core.services.llm_service import LLMError
+from ai_core.services.llm_service import LLMError, LLMService, OllamaService
 
 
 _QUESTION_TYPE_ALIASES = {
@@ -39,7 +39,14 @@ _UNDERSTANDING_LEVELS = {"excellent", "good", "partial", "needs_support", "uncle
 def _normalize_payload(schema_name: str, payload: dict[str, Any]) -> dict[str, Any]:
     data = dict(payload)
 
-    if schema_name == "QuizResponse" and isinstance(data.get("questions"), list):
+    if schema_name == "TutorResponse" and isinstance(data.get("ask_question"), str):
+        followup = data["ask_question"].strip()
+        if followup.endswith(("?", "؟")) and isinstance(data.get("message"), str):
+            if followup not in data["message"]:
+                data["message"] += f"\n\n{followup}"
+            data["ask_question"] = True
+
+    elif schema_name == "QuizResponse" and isinstance(data.get("questions"), list):
         normalized_questions = []
         for idx, q in enumerate(data["questions"], start=1):
             if not isinstance(q, dict):
@@ -82,4 +89,16 @@ def validate_response(schema: type[BaseModel], payload: dict):
         normalized = _normalize_payload(schema.__name__, payload)
         return schema.model_validate(normalized)
     except ValidationError as exc:
-        raise LLMError(f"Model response did not match {schema.__name__}: {exc}") from exc
+        issues = [(error["loc"], error["type"]) for error in exc.errors(include_input=False)]
+        raise LLMError(f"Model response did not match {schema.__name__}: {issues}") from exc
+
+
+async def generate_response(llm: LLMService, schema: type[BaseModel], system: str, prompt: str):
+    if isinstance(llm, OllamaService):
+        output_schema = schema.model_json_schema()
+        # Citations are populated by the engines from retrieval, never generated.
+        output_schema.get("properties", {}).pop("retrieved_sources", None)
+        payload = await llm.generate_json(system, prompt, schema=output_schema)
+    else:
+        payload = await llm.generate_json(system, prompt)
+    return validate_response(schema, payload)

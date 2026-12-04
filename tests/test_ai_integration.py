@@ -366,14 +366,16 @@ class TestAIIntegration(unittest.TestCase):
         self.assertEqual(hist.json()[0]["from"], "user")
         self.assertEqual(hist.json()[1]["from"], "ai")
 
-    def test_llm_error_maps_to_502(self) -> None:
+    def test_llm_error_reports_service_unavailable(self) -> None:
         self.fake_llm.fail_next = True
         resp = self.client.post(
             "/api/study/explain",
             headers=self.headers,
             json={"lessonId": "English_Prim4_TR1:U1:L2", "subject": "english", "lang": "ar"},
         )
-        self.assertEqual(resp.status_code, 502)
+        self.assertEqual(resp.status_code, 503)
+        self.assertEqual(resp.json()["code"], "ai_unavailable")
+        self.assertNotIn("Ollama", resp.json()["detail"])
 
     def test_session_ai_solo_and_group_modes(self) -> None:
         catalog = get_curriculum_catalog()

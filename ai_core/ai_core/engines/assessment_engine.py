@@ -8,7 +8,7 @@ from ai_core.services.context_builder import (
     resolve_curriculum_context,
 )
 from ai_core.services.rag_service import RAGRetriever
-from ai_core.services.response_parser import validate_response
+from ai_core.services.response_parser import generate_response
 
 
 class AssessmentEngine:
@@ -34,15 +34,16 @@ class AssessmentEngine:
             f"GRADE: {request.student.grade}\n"
             f"NUMBER OF QUESTIONS: {request.number_of_questions}\n"
             f"DIFFICULTY: {request.difficulty}\n"
+            f"PREVIOUS EXPLANATION: {request.previous_explanation or 'None'}\n"
+            "When an explanation is provided, test concepts covered in it. "
             "Return JSON with title, instructions, and questions. Each question must contain "
             "question_id (string like 'q1'), question, "
             "question_type ('multiple_choice' | 'short_answer' | 'true_false'), "
-            "choices, expected_answer, explanation, points (1..5)."
+            "choices, expected_answer, explanation, points (1..5). "
+            "For multiple-choice questions, expected_answer must match the exact text of one choice. "
+            "Only use true_false for statements that can be answered True or False."
         )
-        raw = await self.llm.generate_json(build_system(lang, quiz_prompt(lang)), prompt)
-        result = validate_response(QuizResponse, raw)
-        if len(result.questions) != request.number_of_questions:
-            raise ValueError("Quiz generator returned an unexpected number of questions.")
+        result = await generate_response(self.llm, QuizResponse, build_system(lang, quiz_prompt(lang)), prompt)
         if sources:
             result.retrieved_sources = sources
         return result
@@ -87,8 +88,7 @@ class AssessmentEngine:
             "recommended_action ('continue' | 'retry' | 'clarify' | 'review_lesson'), "
             "needs_clarification."
         )
-        raw = await self.llm.generate_json(build_system(lang, evaluation_prompt(lang)), prompt)
-        result = validate_response(EvaluationResponse, raw)
+        result = await generate_response(self.llm, EvaluationResponse, build_system(lang, evaluation_prompt(lang)), prompt)
         if sources:
             result.retrieved_sources = sources
         return result

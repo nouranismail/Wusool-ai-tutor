@@ -11,20 +11,17 @@ GET   /api/users/check-username
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.app.core.accessibility import flags_to_need
 from backend.app.core.config import settings
-from backend.app.core.dependencies import get_current_user, get_db
+from backend.app.core.dependencies import get_current_child_with_parent, get_current_user, get_db
 from backend.app.core.errors import ApiError
 from backend.app.core.security import (
     create_child_token,
     create_parent_token,
-    decode_token,
     hash_password,
     verify_password,
 )
@@ -38,6 +35,7 @@ from backend.app.schemas.auth import (
     LoginResponse,
     ParentOut,
     ParentRef,
+    ParentSettingsRequest,
     RegisterRequest,
     RegisterResponse,
     SelectChildRequest,
@@ -48,7 +46,6 @@ from backend.app.schemas.auth import (
 from backend.app.schemas.common import AccessibilitySettings
 
 router = APIRouter()
-_bearer = HTTPBearer()
 
 
 # ---------------------------------------------------------------------------
@@ -146,8 +143,11 @@ def register(body: RegisterRequest, db: Session = Depends(get_db)):
         hashed_password=hash_password(body.parent.password),
     )
     db.add(parent)
-    db.flush()
-
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise ApiError(409, "email_taken", "Email already registered") from exc
     acc = body.child.accessibility
     child = Child(
         parent_id=parent.id,
@@ -218,29 +218,13 @@ def logout() -> Response:
 def select_child(
     child_id: int,
     body: SelectChildRequest,
-    credentials: HTTPAuthorizationCredentials = Depends(_bearer),
+    current_user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    try:
-        payload = decode_token(credentials.credentials)
-    except JWTError:
-        raise HTTPException(401, "Invalid or expired token")
-
-    token_type = payload.get("type")
-    if token_type == "parent":
-        parent_id = int(payload["sub"])
-    elif token_type == "child":
-        if not body.parentPassword:
-            raise HTTPException(400, "parentPassword is required when switching profiles")
-        current_child = db.query(Child).filter(Child.id == int(payload["sub"])).first()
-        if not current_child:
-            raise HTTPException(401, "Session invalid")
-        parent = db.query(Parent).filter(Parent.id == current_child.parent_id).first()
-        if not parent or not verify_password(body.parentPassword, parent.hashed_password):
-            raise ApiError(401, "wrong_parent_password", "Incorrect parent password")
-        parent_id = parent.id
-    else:
-        raise HTTPException(401, "Invalid token type")
+    parent = current_user if isinstance(current_user, Parent) else db.get(Parent, current_user.parent_id)
+    if not parent or not verify_password(body.parentPassword, parent.hashed_password):
+        raise ApiError(401, "wrong_parent_password", "Incorrect parent password")
+    parent_id = parent.id
 
     child = db.query(Child).filter(
         Child.id == child_id, Child.parent_id == parent_id
@@ -248,11 +232,27 @@ def select_child(
     if not child:
         raise HTTPException(404, "Child not found or does not belong to this parent")
 
-    parent = db.get(Parent, parent_id)
     return SelectChildResponse(
         token=create_child_token(child.id, parent_id),
         user=_user_out(child, parent),
     )
+
+
+@router.get("/children", response_model=list[ChildSummary])
+def list_children(current=Depends(get_current_child_with_parent), db: Session = Depends(get_db)):
+    _, parent = current
+    children = db.query(Child).filter_by(parent_id=parent.id).order_by(Child.id).all()
+    return [_child_to_summary(child) for child in children]
+
+
+@router.patch("/parent/settings", response_model=ParentRef)
+def update_parent(body: ParentSettingsRequest, current=Depends(get_current_child_with_parent), db: Session = Depends(get_db)):
+    _, parent = current
+    if not verify_password(body.parentPassword, parent.hashed_password):
+        raise ApiError(401, "wrong_parent_password", "Incorrect parent password")
+    parent.name = body.name.strip()
+    db.commit()
+    return ParentRef(name=parent.name, email=parent.email)
 
 
 @router.get("/me")

@@ -1,132 +1,60 @@
-# Wusool AI Tutor 🔊
+# Wusool AI Tutor
 
-**Wusool** (وصول) is an AI-powered, voice-first inclusive educational platform designed for elementary school students with visual impairments and dyslexia. 
+Wusool (وصول) is an accessible, bilingual tutor for grades 4 and 5. It uses the checked-in English, ICT, and Science textbook catalog for explanations, follow-up chat, and practice questions. Children can also practice written English with one approved, online friend and the AI tutor.
 
-Focusing on 3rd and 4th-grade **Computer Science** and **Mathematics** curricula, Wusool translates textbooks into interactive auditory lessons, delivers explainable continuous assessments, and moderates collaborative group learning sessions between peers with diverse learning capabilities.
+## Run locally
 
----
-
-## 🌟 Key Features
-
-* **Auditory Learning Conversion:** Dynamically converts textbook content and exercises into clear, expressive audio streams.
-* **Explainable Assessment Logic:** Quizzes students verbally, evaluates responses against curriculum context, and explains the *why* behind any incorrect answer.
-* **Inclusive Peer Group Sessions:**
-  * Pairs visually impaired students with students who have dyslexia in real-time learning sessions.
-  * Dynamically moderated by an AI tutor host.
-  * When one student makes a mistake, the AI redirects the prompt to a peer with a complementary capability to explain the correct answer and reasoning.
-
----
-
-## 🏗️ Repository Architecture & Team Responsibilities
-
-```text
-Wusool-ai-tutor/
-├── data_pipeline/         # [Data Engineer] Curricula parsing & dataset creation
-├── ai_voice/              # [Voice AI Engineer] STT, TTS, & audio processing
-├── rag_engine/            # [RAG Engineer] Vector DB & curriculum retrieval
-├── ai_core/               # [AI Brain Engineer] Prompts, evaluation logic, & group moderation
-├── backend/               # [Backend Engineer] FastAPI orchestrator, routes, & DB models
-├── frontend/              # [Frontend Engineer] Accessible voice-first UI components
-└── tests/                 # Integration & unit tests
-```
-
----
-
-## 🚀 Backend – Getting Started
-
-### Prerequisites
-
-- Python 3.11+ (project uses Python 3.14)
-- A virtual environment at `.venv/` (already created in this repo)
-
-### 1. Activate the virtual environment
+From the repository root, with Python 3.11+ and Ollama installed:
 
 ```bash
-# From the project root
+python -m venv .venv
 source .venv/bin/activate
-```
-
-### 2. Install backend dependencies
-
-```bash
 pip install -r backend/requirements.txt
+ollama pull qwen3:1.7b
 ```
 
-> **Note:** The full `requirements.txt` at the project root lists all team
-> dependencies (voice, RAG, LLM, …). Install `backend/requirements.txt`
-> instead to run only the FastAPI backend without heavy ML libraries.
-
-### 3. Configure environment (optional for this milestone)
-
-```bash
-cp .env.example .env
-# Edit .env to add API keys when integrating AI Core / Voice modules.
-```
-
-### 4. Run the backend
+Start Ollama with `ollama serve` if it isn't already running. Then start the backend:
 
 ```bash
 uvicorn backend.main:app --reload
 ```
 
-The server starts at **http://localhost:8000**
-
-### 5. Access API documentation
-
-| Interface | URL |
-|-----------|-----|
-| Swagger UI (interactive) | http://localhost:8000/docs |
-| ReDoc | http://localhost:8000/redoc |
-| OpenAPI schema (JSON) | http://localhost:8000/openapi.json |
-
-### 6. Sample requests
-
-**Root check**
-```bash
-curl http://localhost:8000/
-```
-
-**Health check**
-```bash
-curl http://localhost:8000/health
-```
-
-**Ask the tutor a question**
-```bash
-curl -X POST http://localhost:8000/v1/ask \
-  -H "Content-Type: application/json" \
-  -d '{
-    "question": "ما هو الحاسوب؟",
-    "grade": "3",
-    "subject": "cs",
-    "language": "ar",
-    "input_mode": "text",
-    "mode": "explain"
-  }'
-```
-
-Expected response shape:
-```json
-{
-  "status": "success",
-  "answer": "[EXPLAIN] هذا شرح تجريبي للسؤال الذي طرحته...",
-  "spoken_answer": null,
-  "sources": [
-    {
-      "book": "كتاب cs للصف 3",
-      "lesson": "الوحدة الأولى",
-      "page": 1,
-      "chunk_id": "mock-chunk-001"
-    }
-  ],
-  "confidence": null,
-  "latency_ms": 0.02
-}
-```
-
-### 7. Run the backend tests
+In a separate terminal:
 
 ```bash
-# From the project root (no pytest needed – uses stdlib unittest)
-python -m unittest tests.test_backend -v
+cd frontend
+npm ci
+npm run dev
+```
+
+Open **http://localhost:5173**. API documentation is at **http://localhost:8000/docs**. Local development defaults to SQLite and Ollama at `http://localhost:11434`. For a different setup, see [`backend/.env.example`](backend/.env.example) and [`frontend/.env.example`](frontend/.env.example). Set a deployment-specific `JWT_SECRET_KEY` and `ADMIN_TOKEN` outside local development. Run one backend worker for live presence and rooms; connections and live room history are held in that worker's memory.
+
+### Upgrade an existing PostgreSQL database
+
+If you already ran an older version of Wusool with PostgreSQL, stop the backend and run this once from the project root with your virtual environment active:
+
+```bash
+python -m backend.app.db.upgrade_study_schema
+```
+
+It uses the same `DATABASE_URL` as the backend and upgrades the lesson and question tables in place, preserving existing records. Restart the backend afterward. New databases do not need this step.
+
+### If AI requests fail
+
+Check that `curl http://localhost:11434/api/tags` responds and lists `qwen3:1.7b`, or set `WUSOOL_OLLAMA_BASE_URL` and `WUSOOL_OLLAMA_MODEL` to match your Ollama installation. Restart the backend after changing environment settings. If the AI provider is unavailable, the app shows a retryable message and the backend logs the provider error.
+
+## Features and API contracts
+
+- Use the parent's password to sign in with a parent email or a child's username. Email sign-in opens the first child profile. Switching profiles and sending or accepting friend requests require parent confirmation.
+- Progress reports completed lessons, checked exercises, and estimated active learning hours. Repeated submissions for the same lesson or question don't double-count completion.
+- Chat and English sessions are text-based. STT, TTS, and voice-message endpoints are reserved for the upcoming provider integration.
+
+See [Frontend API integration](frontend/BACKEND_INTEGRATION.md) for endpoint payloads and WebSocket events. The backend wires `ai_core/` and the textbook corpus into FastAPI; `frontend/` holds the React app, and `ai_voice/` is the home of future voice providers. The new `lesson_explanations` and `session_invitations` tables are created on development startup; deployments that manage their own schema must create the matching tables before rolling out the app.
+
+## Verify
+
+```bash
+python -m unittest discover -s tests -v
+# From frontend/:
+npm run build
 ```

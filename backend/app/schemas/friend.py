@@ -46,7 +46,8 @@ class ParentApprovalItem(BaseModel):
 
 
 class SendFriendRequestBody(BaseModel):
-    username: str
+    username: str = Field(min_length=3, max_length=21)
+    parentPassword: str = Field(min_length=1)
 
 
 class SendFriendRequestResponse(BaseModel):
@@ -55,7 +56,7 @@ class SendFriendRequestResponse(BaseModel):
 
 
 class ParentPasswordBody(BaseModel):
-    parentPassword: str
+    parentPassword: str = Field(min_length=1)
 
 
 class ApproveRejectResponse(BaseModel):
