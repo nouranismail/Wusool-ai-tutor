@@ -11,7 +11,7 @@ from ai_voice.tts.text_to_speech import TextToSpeechEngine
 class VoicePipeline:
     """
     End-to-End Hands-Free Voice Pipeline for Wusool:
-    Auto Record -> Noise Filter -> Groq Whisper STT -> AI Brain -> Edge TTS (Nouran / Rachel) -> Audio Playback
+    Auto Record -> Groq Whisper STT -> AI Brain -> Edge TTS (Nouran / Rachel) -> Audio Playback
     """
 
     def __init__(self, temp_dir: str = "ai_voice/temp"):
@@ -55,15 +55,17 @@ class VoicePipeline:
 
     def speak(self, text: str, lang: Optional[str] = None, output_filename: str = "response.mp3") -> str:
         """Synthesizes text with Nouran ('ar') or Rachel ('en') and plays it."""
+        if not text or not text.strip():
+            return ""
         out_path = os.path.join(self.temp_dir, output_filename)
         self.generate_tutor_response_audio(text, forced_lang=lang, output_audio_path=out_path)
         self.play_audio(out_path)
         return out_path
 
     def listen(self, hint_lang: Optional[str] = None) -> dict:
-        """Records from microphone until silence, cleans noise, and transcribes via Groq."""
+        """Records clean audio from microphone until silence and transcribes via Groq."""
         raw_path = os.path.join(self.temp_dir, "user_input.wav")
-        recorded = self.recorder.record(output_path=raw_path, apply_noise_filter=True)
+        recorded = self.recorder.record(output_path=raw_path, apply_noise_filter=False)
         if not recorded:
             return {"text": "", "language": hint_lang or "ar"}
         return self.stt.transcribe(recorded, hint_lang=hint_lang)

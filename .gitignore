@@ -19,3 +19,12 @@ rag_engine/knowledge_base/index/
 .idea/
 .DS_Store
 Thumbs.db
+
+.env
+backend/wusool.db
+backend/static/audio/*
+backend/temp_uploads/*
+ai_voice/temp/
+frontend/extracted/
+__pycache__/
+*.pyc
