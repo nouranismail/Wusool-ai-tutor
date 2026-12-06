@@ -4,6 +4,7 @@ __pycache__/
 *$py.class
 *.so
 .Python
+/frontend/node_modules/
 env/
 venv/
 ENV/

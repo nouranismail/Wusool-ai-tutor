@@ -1,0 +1,29 @@
+# Backend dependencies
+# Install: pip install -r backend/requirements.txt
+# Do NOT replace this with a full pip freeze.
+
+# Web framework & server
+fastapi>=0.110.0
+uvicorn[standard]>=0.27.0
+pydantic>=2.6.0
+pydantic[email]>=2.6.0
+
+# Database
+sqlalchemy>=2.0.0
+psycopg2-binary>=2.9.0
+
+# Auth & security
+passlib[bcrypt]>=1.7.4
+python-jose[cryptography]>=3.3.0
+
+# File uploads
+python-multipart>=0.0.9
+
+# Environment & HTTP client (also used by AI Core OllamaService & tests)
+python-dotenv>=1.0.0
+httpx>=0.27.0
+
+# Optional: enable only if switching WUSOOL_RAG_BACKEND=pgvector
+# psycopg[binary]>=3.1
+# pgvector>=0.2.5
+# sentence-transformers>=2.6
