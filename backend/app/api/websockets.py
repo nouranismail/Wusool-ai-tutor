@@ -9,65 +9,22 @@ WS /ws/sessions/{id}?token=<child_jwt>
 """
 from __future__ import annotations
 
-import asyncio
 import json
 
 from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
-from sqlalchemy.orm import Session
-from starlette.websockets import WebSocketState
 
 from backend.app.core.dependencies import decode_ws_token
+from backend.app.core.errors import ApiError
 from backend.app.core.websocket_manager import manager
 from backend.app.db.models.child import Child
 from backend.app.db.models.english_session import EnglishSession
-from backend.app.api.sessions import get_room_pair, is_member, require_online_pair
-from backend.app.core.errors import ApiError
-from backend.app.db.models.friend import Friendship
 from backend.app.db.session import get_session
+from backend.app.services import rtc_service, session_room_service as rooms, session_turn_service as turns
 from backend.app.services.ai_runtime import get_ai_runtime
 from backend.app.services.curriculum_catalog import get_curriculum_catalog
-from backend.app.services.session_ai_service import (
-    broadcast_session_turn,
-    clear_room_history,
-)
+from backend.app.services.friendship_service import friend_ids
 
 router = APIRouter()
-room_locks: dict[str, asyncio.Lock] = {}
-
-
-def _friend_ids(db: Session, child_id: int) -> list[int]:
-    rows = db.query(Friendship).filter(
-        (Friendship.child_a_id == child_id) | (Friendship.child_b_id == child_id)
-    ).all()
-    return [
-        r.child_b_id if r.child_a_id == child_id else r.child_a_id
-        for r in rows
-    ]
-
-
-def _room_participants_snapshot(session_id: str) -> tuple[list[dict], list[tuple[int, str]]]:
-    """Return (WS participants list including Wusool AI, human (id, name) pairs)."""
-    ids = list(manager.sessions.get(session_id, {}).keys())
-    by_id: dict[int, Child] = {}
-    if ids:
-        db = get_session()
-        try:
-            by_id = {c.id: c for c in db.query(Child).filter(Child.id.in_(ids)).all()}
-        finally:
-            db.close()
-
-    people = [
-        {
-            "id": cid,
-            "name": by_id[cid].name if cid in by_id else f"Child {cid}",
-            "username": by_id[cid].username if cid in by_id else None,
-            "isAI": False,
-        }
-        for cid in ids
-    ]
-    pairs = [(p["id"], p["name"]) for p in people]
-    people.append({"id": 0, "name": "Wusool AI", "username": None, "isAI": True})
-    return people, pairs
 
 
 # ---------------------------------------------------------------------------
@@ -85,11 +42,11 @@ async def ws_presence(ws: WebSocket, token: str = Query(...)):
         return
 
     child_id = child.id
-    friend_ids = _friend_ids(db, child_id)
+    friends = friend_ids(db, child_id)
     db.close()
 
     await manager.connect_presence(child_id, ws)
-    await manager.notify_presence_change(child_id, online=True, friend_ids=friend_ids)
+    await manager.notify_presence_change(child_id, online=True, friend_ids=friends)
 
     try:
         while True:
@@ -100,7 +57,7 @@ async def ws_presence(ws: WebSocket, token: str = Query(...)):
         manager.disconnect_presence(child_id, ws)
         if not manager.is_online(child_id):
             with get_session() as db2:
-                offline_friend_ids = _friend_ids(db2, child_id)
+                offline_friend_ids = friend_ids(db2, child_id)
             await manager.notify_presence_change(child_id, online=False, friend_ids=offline_friend_ids)
             for sockets in list(manager.sessions.values()):
                 room_socket = sockets.get(child_id)
@@ -114,83 +71,69 @@ async def ws_presence(ws: WebSocket, token: str = Query(...)):
 
 @router.websocket("/sessions/{session_id}")
 async def ws_session(session_id: str, ws: WebSocket, token: str = Query(...)):
-    db = get_session()
-    try:
-        child = decode_ws_token(token, db)
-    except Exception:
-        await ws.close(code=4001)
-        db.close()
-        return
+    with get_session() as db:
+        try:
+            child = decode_ws_token(token, db)
+        except (HTTPException, KeyError, ValueError):
+            await ws.close(code=4001)
+            return
+        try:
+            rooms.require_online_pair(rooms.require_room_member(db, session_id, child.id))
+        except (HTTPException, ApiError):
+            await ws.close(code=4003)
+            return
+        db.expunge(child)
 
     try:
-        pair = get_room_pair(db, session_id, child.id)
-        require_online_pair(pair)
-        if not is_member(db, session_id, child.id):
-            raise HTTPException(403)
-        session_title = db.get(EnglishSession, session_id).title
-    except (HTTPException, ApiError):
-        await ws.close(code=4003)
-        db.close()
-        return
-    db.expunge(child)
-    db.close()
-
-    await manager.connect_session(session_id, child.id, ws)
-
-    people, _pairs = _room_participants_snapshot(session_id)
-    await manager.broadcast_to_session(session_id, {"type": "participants", "list": people})
-    await manager.broadcast_to_session(
-        session_id,
-        {"type": "joined", "user": {"id": child.id, "name": child.name}},
-        exclude_child_id=child.id,
-    )
-
-    runtime_provider = ws.app.dependency_overrides.get(get_ai_runtime, get_ai_runtime)
-    runtime = runtime_provider()
-    catalog = get_curriculum_catalog()
-
-    try:
-        while ws.application_state == WebSocketState.CONNECTED:
+        await manager.connect_session(session_id, child.id, ws, {
+            "type": "rtc_config", "iceServers": rtc_service.ice_servers(child.id),
+        })
+        await rooms.publish_participants(session_id)
+        await manager.broadcast_to_session(
+            session_id, {"type": "joined", "user": {"id": child.id, "name": child.name}},
+            exclude_child_id=child.id,
+        )
+        while manager.is_session_socket(session_id, child.id, ws):
+            frame = await ws.receive()
+            if frame["type"] == "websocket.disconnect":
+                break
+            raw = frame.get("text")
+            if not raw or len(raw) > 24_000:
+                continue
             try:
-                data = await ws.receive_json()
-            except json.JSONDecodeError:
+                data = json.loads(raw)
+            except (json.JSONDecodeError, RecursionError):
                 continue
             if not isinstance(data, dict):
                 continue
-            msg_type = data.get("type")
-
-            if msg_type == "message":
-                text = data.get("text")
-                if not isinstance(text, str) or not text.strip() or len(text) > 2000:
-                    continue
-                async with room_locks.setdefault(session_id, asyncio.Lock()):
-                    _, room_participants = _room_participants_snapshot(session_id)
-                    try:
-                        with get_session() as db:
-                            pair = get_room_pair(db, session_id, child.id)
-                            require_online_pair(pair)
-                            if not all(is_member(db, session_id, member) for member in (pair.host_id, pair.friend_id)):
-                                raise HTTPException(403)
-                        if len(room_participants) != 2:
-                            raise HTTPException(409)
-                    except (HTTPException, ApiError):
-                        await ws.send_json({"type": "error", "code": "friend_unavailable"})
-                        continue
-                    await broadcast_session_turn(
-                        manager, runtime, catalog, session_id=session_id,
-                        session_title=session_title, speaker_child=child,
-                        participants=room_participants, text=text.strip(),
-                    )
-
-            elif msg_type == "voice":
-                await ws.send_json({"type": "error", "code": "voice_unavailable"})
+            if data.get("type") == "rtc_signal":
+                await rtc_service.relay_signal(session_id, child.id, ws, data)
+            elif data.get("type") == "message" and manager.is_session_socket(session_id, child.id, ws):
+                await _queue_text_turn(ws, session_id, child, data.get("text"))
 
     except WebSocketDisconnect:
         pass
     finally:
         if manager.disconnect_session(session_id, child.id, ws):
             if manager.session_participant_count(session_id) == 0:
-                clear_room_history(session_id)
-                room_locks.pop(session_id, None)
-            updated_people, _ = _room_participants_snapshot(session_id)
-            await manager.broadcast_to_session(session_id, {"type": "participants", "list": updated_people})
+                turns.clear_turns(session_id)
+            else:
+                await rooms.publish_participants(session_id)
+
+
+async def _queue_text_turn(ws: WebSocket, session_id: str, child: Child, text: object) -> None:
+    if not isinstance(text, str) or not text.strip() or len(text) > 2000:
+        return
+    try:
+        with get_session() as db:
+            generation, participants = rooms.require_active_room(db, session_id, child.id)
+            session_title = db.get(EnglishSession, session_id).title
+        overrides = ws.app.dependency_overrides
+        runtime = overrides.get(get_ai_runtime, get_ai_runtime)()
+        catalog = overrides.get(get_curriculum_catalog, get_curriculum_catalog)()
+        turns.queue_turn(session_id, turns.RoomTurn(
+            generation, session_title, child, participants, text.strip(), runtime, catalog,
+        ))
+    except (HTTPException, ApiError) as exc:
+        code = exc.code if isinstance(exc, ApiError) else "friend_unavailable"
+        await ws.send_json({"type": "error", "code": code})

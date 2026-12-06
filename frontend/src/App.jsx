@@ -5,10 +5,12 @@ import { subscribePresence } from "./api/friends";
 import { getProgress } from "./api/progress";
 import { getCatalog } from "./api/study";
 import { joinSession, leaveSession } from "./api/sessions";
-import { getVoiceCapabilities } from "./api/voice";
+import { getVoiceCapabilities, synthesizeSpeech } from "./api/voice";
+import { useSpeechPlayer } from "./hooks/useSpeechPlayer";
 import { Learning, LessonPicker } from "./Learning";
 import { Profiles, Settings } from "./Profiles";
-import { Friends, SessionRoom, Sessions } from "./Social";
+import { SessionRoom } from "./SessionRoom";
+import { Friends, Sessions } from "./Social";
 import { avatar, errorText, Icon, Notice, PageTitle, subjectLabel, translate } from "./ui";
 
 const navItems = [
@@ -244,6 +246,7 @@ function MainApp({ me, setMe, onSignOut }) {
   const [notice, setNotice] = useState(null);
   const [joining, setJoining] = useState(false);
   const main = useRef(null);
+  const { play, stop: stopSpeaking } = useSpeechPlayer();
   const lang = prefs.lang;
   const t = useMemo(() => translate(lang), [lang]);
   const refreshProgress = () => setRevision((n) => n + 1);
@@ -311,18 +314,16 @@ function MainApp({ me, setMe, onSignOut }) {
       socket?.close();
     };
   }, []);
-  useEffect(() => () => window.speechSynthesis?.cancel(), []);
   useEffect(() => {
     main.current?.focus({ preventScroll: true });
   }, [page, lesson?.id, room?.id]);
 
   function speak(text) {
-    if (!window.speechSynthesis) return;
-    window.speechSynthesis.cancel();
-    const speech = new SpeechSynthesisUtterance(text);
-    speech.lang = lang === "ar" ? "ar-EG" : "en-US";
-    speech.rate = 0.88;
-    window.speechSynthesis.speak(speech);
+    play({
+      text,
+      lang,
+      loadAudio: voice?.tts && ((signal) => synthesizeSpeech(text, lang, signal)),
+    });
   }
   async function persist(next) {
     const saved = await saveSettings(next);
@@ -339,7 +340,7 @@ function MainApp({ me, setMe, onSignOut }) {
   function go(next) {
     setNotice(null);
     setPage(next);
-    window.speechSynthesis?.cancel();
+    stopSpeaking();
   }
   function openLesson(next, nextMode) {
     setLesson(next);
@@ -480,7 +481,7 @@ function MainApp({ me, setMe, onSignOut }) {
             <Learning
               key={`${lang}:${lesson?.id || "general"}:${mode}`}
               {...data}
-              {...{ lesson, me, speak, prefs, voice, refreshProgress }}
+              {...{ lesson, me, speak, stopSpeaking, prefs, voice, refreshProgress }}
               startMode={mode}
               changeLesson={() => openLesson(null, "explain")}
             />
@@ -489,7 +490,7 @@ function MainApp({ me, setMe, onSignOut }) {
           {page === "friends" && <Friends {...{ t, presence, openRoom }} />}
           {page === "sessions" &&
             (room ? (
-              <SessionRoom key={room.id} {...{ t, room, leave }} name={me.name} />
+              <SessionRoom key={room.id} {...{ t, room, leave, voice }} child={me} />
             ) : (
               <Sessions {...{ t, presence, openRoom }} />
             ))}

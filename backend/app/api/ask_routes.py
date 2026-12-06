@@ -3,11 +3,11 @@ from time import perf_counter
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from backend.app.core.errors import ApiError
 from backend.app.models.ask import AskRequest, AskResponse, SourceItem
 from backend.app.services.ai_runtime import AIRuntime, get_ai_runtime, resolve_lesson_context, to_ai_subject, validate_language
 from ai_core.schemas.common import StudentContext
 from ai_core.schemas.tutor import TutorRequest
-from backend.app.api.voice import voice_unavailable
 
 router = APIRouter()
 
@@ -15,7 +15,7 @@ router = APIRouter()
 @router.post("/ask", response_model=AskResponse)
 async def ask(request: AskRequest, runtime: AIRuntime = Depends(get_ai_runtime)) -> AskResponse:
     if request.input_mode == "voice":
-        voice_unavailable()
+        raise ApiError(501, "voice_unavailable", "Use /api/voice/chat for voice messages.")
     start = perf_counter()
     try:
         subject = to_ai_subject(request.subject or "english")

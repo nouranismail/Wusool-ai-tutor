@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import Annotated, Literal, Optional, Union
 from pydantic import BaseModel, Field, model_validator
 
 
@@ -60,3 +60,26 @@ class InviteFriendRequest(BaseModel):
 
 class InviteFriendResponse(BaseModel):
     ok: bool
+
+
+class RTCDescription(BaseModel):
+    type: Literal["offer", "answer"]
+    sdp: str = Field(min_length=1, max_length=16_384)
+
+
+class RTCIceCandidate(BaseModel):
+    type: Literal["candidate"]
+    candidate: str = Field(min_length=1, max_length=2048)
+    sdpMid: str | None = Field(default=None, max_length=64)
+    sdpMLineIndex: int | None = Field(default=None, ge=0, le=16)
+    usernameFragment: str | None = Field(default=None, max_length=256)
+
+
+class RTCStart(BaseModel):
+    type: Literal["start"]
+    restart: bool = False
+
+
+class RTCSignal(BaseModel):
+    generation: str = Field(min_length=32, max_length=32)
+    signal: Annotated[Union[RTCDescription, RTCIceCandidate, RTCStart], Field(discriminator="type")]

@@ -9,15 +9,16 @@ The frontend uses the live backend for all account, curriculum, chat, progress, 
 | Friends | `GET /api/friends/requests/all` lists sent and received requests. `POST /api/friends/requests` takes `username` and `parentPassword`, and `POST /api/friends/requests/{id}/accept` also requires `parentPassword`. Use `DELETE /api/friends/requests/{id}` to cancel and `DELETE /api/friends/{id}` to remove. |
 | Learning | `GET /api/study/catalog` lists textbook lessons for the child's grade. `/api/study/explain` saves a lesson explanation, which provides context to `/api/chat/messages` and `/api/study/exercises`. `GET /api/chat/history?lessonId=…&includeThread=true` restores the reply history and conversation ID. |
 | Progress | `POST /api/progress/activities` takes `activityId: "lesson:<catalog-id>"` and `activeSeconds` when a child marks an explained lesson complete. `POST /api/exercises/{id}/check` records each answered question once. `GET /api/progress` reports completion totals and elapsed learning time (estimated from the visible lesson/question). |
-| English sessions | `POST /api/sessions/private` takes exactly one approved, online friend's username. Only the two invited children can join. `/ws/presence` delivers online status and invitations; `/ws/sessions/{id}` receives `{type:"message", text}` and broadcasts participant lists, text replies, AI typing, and errors. |
+| English sessions | `POST /api/sessions/private` takes exactly one approved, online friend's username. Only the two invited children can join. `/ws/presence` delivers online status and invitations; `/ws/sessions/{id}` carries room state, messages, AI replies, and WebRTC signaling. |
 
 ## Voice integration
 
-`GET /api/voice/capabilities` reports `stt`, `tts`, `chat`, and `sessionVoice`. Until a provider is connected, they report `false` and the following endpoints return `501` with `code: "voice_unavailable"`:
+Install `backend/requirements.txt` and set `GROQ_API_KEY` in `backend/.env` (or the repo root `.env`) to enable speech recognition. Speech-to-text uses Groq Whisper, and read-aloud uses Edge TTS with browser speech synthesis as a fallback. `GET /api/voice/capabilities` reports which provider-backed features are configured independently.
 
 - `POST /api/voice/stt`: multipart `audio` and `lang`; returns `{ text }` when enabled.
 - `POST /api/voice/tts`: JSON `{ text, lang }`; returns `audio/mpeg` when enabled.
 - `POST /api/voice/chat`: multipart `audio`, `lang`, optional `lessonId`, `conversationId`, and `subject`; returns `{ transcript, reply, conversationId, audioUrl? }`.
-- `POST /api/sessions/{id}/voice`: multipart `audio` in a joined room. The future provider should feed the resulting text into the same turn pipeline used by the session WebSocket.
+- `POST /api/sessions/{id}/voice`: multipart `audio` for an explicit **Ask the tutor** turn. Both children must be connected to the room. The English transcript enters the same turn queue as typed messages.
+- `GET /api/sessions/{id}/audio/{clipId}`: authenticated playback of a recent tutor reply. The backend synthesizes the reply once for both children. Captions appear before audio is ready.
 
-Chat and English sessions work with written messages today. The lesson **Listen** control uses the browser's read-aloud feature.
+Each child turns on their own microphone for simultaneous, two-way audio. WebRTC sends that conversation directly between browsers (or through TURN on restricted networks). Only an explicit **Ask the tutor** recording is uploaded for transcription. Microphone access requires HTTPS or localhost. For children on different or restricted networks, configure `RTC_TURN_URLS` and `RTC_TURN_SECRET` with a TURN server that supports time-limited shared-secret credentials, such as coturn. As with the existing presence and room messaging, run one backend worker for the in-memory room state.

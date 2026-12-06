@@ -10,29 +10,18 @@ from backend.app.core.errors import ApiError
 from backend.app.core.websocket_manager import manager
 from backend.app.db.models.child import Child
 from backend.app.db.models.english_session import EnglishSession, SessionInvitation, SessionParticipant
-from backend.app.api.friends import _are_friends
-from backend.app.schemas.session import CreatePrivateSessionRequest, CreatePrivateSessionResponse, InviteFriendRequest, JoinSessionResponse
-from backend.app.api.voice import voice_unavailable
+from backend.app.schemas.session import (
+    CreatePrivateSessionRequest,
+    CreatePrivateSessionResponse,
+    InviteFriendRequest,
+    JoinSessionResponse,
+)
+from backend.app.services import session_room_service as rooms, session_turn_service as turns, voice_service
+from backend.app.services.ai_runtime import AIRuntime, get_ai_runtime
+from backend.app.services.curriculum_catalog import CurriculumCatalog, get_curriculum_catalog
+from backend.app.services.friendship_service import are_friends
 
 router = APIRouter()
-
-
-def get_room_pair(db: Session, session_id: str, child_id: int) -> SessionInvitation:
-    pair = db.get(SessionInvitation, session_id)
-    if pair is None or child_id not in (pair.host_id, pair.friend_id):
-        raise HTTPException(404, "Private session not found")
-    if not _are_friends(db, pair.host_id, pair.friend_id):
-        raise HTTPException(403, "Only approved friends can join this session")
-    return pair
-
-
-def require_online_pair(pair: SessionInvitation) -> None:
-    if not (manager.is_online(pair.host_id) and manager.is_online(pair.friend_id)):
-        raise ApiError(409, "friend_offline", "Both children must be online")
-
-
-def is_member(db: Session, session_id: str, child_id: int) -> bool:
-    return db.query(SessionParticipant).filter_by(session_id=session_id, child_id=child_id).first() is not None
 
 
 async def notify_invitation(session_id: str, title: str, host: Child, friend_id: int) -> None:
@@ -44,12 +33,7 @@ async def notify_invitation(session_id: str, title: str, host: Child, friend_id:
 
 @router.get("/sessions")
 def list_sessions(child: Child = Depends(get_current_child), db: Session = Depends(get_db)):
-    rows = db.query(EnglishSession, SessionInvitation).join(SessionInvitation).filter(
-        (SessionInvitation.host_id == child.id) | (SessionInvitation.friend_id == child.id)
-    ).order_by(EnglishSession.created_at.desc()).all()
-    return [{"id": room.id, "title": room.title, "people": manager.session_participant_count(room.id), "max": 2}
-            for room, pair in rows if manager.is_online(pair.host_id) and manager.is_online(pair.friend_id)
-            and _are_friends(db, pair.host_id, pair.friend_id)]
+    return rooms.list_open_rooms(db, child.id)
 
 
 @router.post("/sessions/private", response_model=CreatePrivateSessionResponse, status_code=201)
@@ -59,11 +43,11 @@ async def create_private_session(body: CreatePrivateSessionRequest, child: Child
     friend = db.query(Child).filter(func.lower(Child.username) == body.usernames[0]).first()
     if not friend:
         raise HTTPException(404, "Friend not found")
-    if friend.id == child.id or not _are_friends(db, child.id, friend.id):
+    if friend.id == child.id or not are_friends(db, child.id, friend.id):
         raise HTTPException(403, "You can only invite approved friends")
     session_id = f"private-{uuid4().hex}"
     pair = SessionInvitation(session_id=session_id, host_id=child.id, friend_id=friend.id)
-    require_online_pair(pair)
+    rooms.require_online_pair(pair)
     title = (body.title or "").strip() or "English practice"
     db.add(EnglishSession(id=session_id, title=title, title_ar=title, is_private=True))
     db.flush()
@@ -75,9 +59,9 @@ async def create_private_session(body: CreatePrivateSessionRequest, child: Child
 
 @router.post("/sessions/{session_id}/join", response_model=JoinSessionResponse)
 async def join_session(session_id: str, child: Child = Depends(get_current_child), db: Session = Depends(get_db)):
-    pair = get_room_pair(db, session_id, child.id)
-    require_online_pair(pair)
-    if not is_member(db, session_id, child.id):
+    pair = rooms.get_room_pair(db, session_id, child.id)
+    rooms.require_online_pair(pair)
+    if not rooms.is_member(db, session_id, child.id):
         db.add(SessionParticipant(session_id=session_id, child_id=child.id))
         db.commit()
     return JoinSessionResponse(roomId=session_id)
@@ -85,10 +69,10 @@ async def join_session(session_id: str, child: Child = Depends(get_current_child
 
 @router.post("/sessions/{session_id}/invitations")
 async def invite_to_session(session_id: str, body: InviteFriendRequest, child: Child = Depends(get_current_child), db: Session = Depends(get_db)):
-    pair = get_room_pair(db, session_id, child.id)
+    pair = rooms.get_room_pair(db, session_id, child.id)
     if child.id != pair.host_id or body.friendId != pair.friend_id:
         raise HTTPException(403, "Only the host can resend the existing invitation")
-    require_online_pair(pair)
+    rooms.require_online_pair(pair)
     await notify_invitation(session_id, db.get(EnglishSession, session_id).title, child, pair.friend_id)
     return {"ok": True}
 
@@ -105,9 +89,37 @@ async def leave_session(session_id: str, child: Child = Depends(get_current_chil
     return Response(status_code=204)
 
 
-@router.post("/sessions/{session_id}/voice", status_code=204, responses={501: {"description": "Voice provider not connected"}})
-async def session_voice(session_id: str, audio: UploadFile = File(...), child: Child = Depends(get_current_child), db: Session = Depends(get_db)):
-    get_room_pair(db, session_id, child.id)
-    if not is_member(db, session_id, child.id):
-        raise HTTPException(403, "Join the session before sending a message")
-    voice_unavailable()
+@router.post("/sessions/{session_id}/voice", status_code=204)
+async def session_voice(
+    session_id: str,
+    audio: UploadFile = File(...),
+    child: Child = Depends(get_current_child),
+    db: Session = Depends(get_db),
+    runtime: AIRuntime = Depends(get_ai_runtime),
+    catalog: CurriculumCatalog = Depends(get_curriculum_catalog),
+):
+    generation, _ = rooms.require_active_room(db, session_id, child.id)
+    db.expunge(child)
+    db.rollback()
+    text = await voice_service.transcribe_message(audio, "en")
+
+    current_generation, participants = rooms.require_active_room(db, session_id, child.id)
+    if generation != current_generation:
+        raise ApiError(409, "friend_unavailable", "The room changed while you were recording.")
+    title = db.get(EnglishSession, session_id).title
+    turns.queue_turn(session_id, turns.RoomTurn(
+        generation, title, child, participants, text, runtime, catalog, spoken=True,
+    ))
+    return Response(status_code=204)
+
+
+@router.get("/sessions/{session_id}/audio/{clip_id}", response_class=Response)
+async def session_audio(
+    session_id: str, clip_id: str,
+    child: Child = Depends(get_current_child), db: Session = Depends(get_db),
+):
+    rooms.require_room_member(db, session_id, child.id)
+    audio = turns.get_clip(session_id, clip_id)
+    if audio is None:
+        raise HTTPException(404, "Session audio has expired")
+    return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})

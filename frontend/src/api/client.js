@@ -55,7 +55,7 @@ export function openSocket(path, handlers = {}) {
       return true;
     },
     close() {
-      ws.onclose = null;
+      ws.onopen = ws.onclose = ws.onerror = ws.onmessage = null;
       ws.close();
     },
   };

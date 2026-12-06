@@ -36,6 +36,7 @@ from backend.app.schemas.friend import (
     SendFriendRequestBody,
     SendFriendRequestResponse,
 )
+from backend.app.services.friendship_service import are_friends, friend_ids
 
 router = APIRouter()
 
@@ -43,23 +44,6 @@ router = APIRouter()
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-def _friend_ids(db: Session, child_id: int) -> list[int]:
-    rows = db.query(Friendship).filter(
-        (Friendship.child_a_id == child_id) | (Friendship.child_b_id == child_id)
-    ).all()
-    return [
-        r.child_b_id if r.child_a_id == child_id else r.child_a_id
-        for r in rows
-    ]
-
-
-def _are_friends(db: Session, a: int, b: int) -> bool:
-    return db.query(Friendship).filter(
-        ((Friendship.child_a_id == a) & (Friendship.child_b_id == b)) |
-        ((Friendship.child_a_id == b) & (Friendship.child_b_id == a))
-    ).first() is not None
-
 
 def _get_pending_for_recipient(db: Session, request_id: int, child_id: int) -> FriendRequest:
     req = db.query(FriendRequest).filter(
@@ -81,7 +65,7 @@ def get_friends(
     child: Child = Depends(get_current_child),
     db: Session = Depends(get_db),
 ):
-    ids = _friend_ids(db, child.id)
+    ids = friend_ids(db, child.id)
     friends = db.query(Child).filter(Child.id.in_(ids)).all()
     return [
         FriendOut(
@@ -130,7 +114,7 @@ def accept_request(
 
     req = _get_pending_for_recipient(db, request_id, child.id)
     req.status = "accepted"
-    if not _are_friends(db, req.sender_id, req.recipient_id):
+    if not are_friends(db, req.sender_id, req.recipient_id):
         db.add(Friendship(child_a_id=req.sender_id, child_b_id=req.recipient_id))
     db.commit()
     return ApproveRejectResponse(ok=True, status="accepted")
@@ -199,7 +183,7 @@ def send_friend_request(
     if target.id == child.id:
         raise HTTPException(400, "Cannot send a friend request to yourself")
     db.query(Child).filter(Child.id.in_([child.id, target.id])).order_by(Child.id).with_for_update().all()
-    if _are_friends(db, child.id, target.id):
+    if are_friends(db, child.id, target.id):
         raise HTTPException(409, "Already friends")
 
     existing = db.query(FriendRequest).filter(
@@ -269,7 +253,7 @@ def parent_approve(
         return ApproveRejectResponse(ok=True, status="pending_recipient_parent")
     if req.status == "pending_recipient_parent" and req.recipient_id == child.id:
         req.status = "accepted"
-        if not _are_friends(db, req.sender_id, req.recipient_id):
+        if not are_friends(db, req.sender_id, req.recipient_id):
             db.add(Friendship(child_a_id=req.sender_id, child_b_id=req.recipient_id))
         db.commit()
         return ApproveRejectResponse(ok=True, status="accepted")

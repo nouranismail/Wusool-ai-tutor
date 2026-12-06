@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   approveLegacyRequest,
   cancelRequest,
@@ -8,12 +8,7 @@ import {
   respondToRequest,
   sendFriendRequest,
 } from "./api/friends";
-import {
-  connectSessionRoom,
-  createPrivateSession,
-  joinSession,
-  listSessions,
-} from "./api/sessions";
+import { createPrivateSession, joinSession, listSessions } from "./api/sessions";
 import { avatar, Dialog, errorText, Icon, Notice, PageTitle, PasswordInput } from "./ui";
 
 function useSocialData(load) {
@@ -300,7 +295,6 @@ export function Friends({ t, presence, openRoom }) {
     </div>
   );
 }
-
 export function Sessions({ t, presence, openRoom }) {
   const [data, loadError] = useSocialData(sessionsPageData);
   const [error, setError] = useState("");
@@ -346,8 +340,8 @@ export function Sessions({ t, presence, openRoom }) {
           <b>{t("A safe place to learn", "مكان آمن للتعلّم")}</b>
           <small>
             {t(
-              "Only approved friends can join. Sessions use text for now.",
-              "يمكن للأصدقاء المعتمَدين فقط الانضمام. المحادثات نصية حالياً.",
+              "Only approved friends can join. Your microphone is off until you turn it on.",
+              "يمكن للأصدقاء المعتمَدين فقط الانضمام. الميكروفون مغلق إلى أن تشغّله.",
             )}
           </small>
         </span>
@@ -426,124 +420,6 @@ export function Sessions({ t, presence, openRoom }) {
           ))}
         </Dialog>
       )}
-    </div>
-  );
-}
-
-export function SessionRoom({ t, room, name, leave }) {
-  const [participants, setParticipants] = useState([]);
-  const [messages, setMessages] = useState([]);
-  const [input, setInput] = useState("");
-  const [typing, setTyping] = useState(false);
-  const [connected, setConnected] = useState(false);
-  const [error, setError] = useState(null);
-  const socket = useRef(null);
-  const log = useRef(null);
-  const ready = connected && participants.filter((p) => !p.isAI).length === 2;
-  useEffect(() => {
-    const connection = connectSessionRoom(room.id, {
-      onOpen: () => setConnected(true),
-      onClose: () => {
-        setConnected(false);
-        setTyping(false);
-        setError({ code: "connection_closed" });
-      },
-      onEvent(ev) {
-        if (ev.type === "participants") setParticipants(ev.list);
-        if (ev.type === "ai_typing") setTyping(ev.value);
-        if (ev.type === "error") setError(ev);
-        if (ev.type === "message")
-          setMessages((m) => [...m, { from: "ai", name: ev.from.name, text: ev.text }]);
-      },
-    });
-    socket.current = connection;
-    return () => connection.close();
-  }, [room.id]);
-  useEffect(() => {
-    if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [messages, typing]);
-  function send(e) {
-    e.preventDefault();
-    const text = input.trim();
-    if (!ready || !text) return;
-    if (!socket.current.send({ type: "message", text })) {
-      setError({ code: "connection_closed" });
-      return;
-    }
-    setMessages((m) => [...m, { from: "user", name, text }]);
-    setInput("");
-    setError(null);
-  }
-  return (
-    <div className="page standard-page">
-      <PageTitle eyebrow={t("LIVE SESSION", "جلسة مباشرة")} title={room.title}>
-        <button className="secondary-btn" onClick={leave}>
-          {t("Leave session", "مغادرة الجلسة")}
-        </button>
-      </PageTitle>
-      <Notice
-        error={
-          error?.code === "connection_closed"
-            ? t(
-                "The session disconnected. Leave and rejoin to try again.",
-                "انقطع الاتصال. غادر الجلسة ثم انضم مجدداً.",
-              )
-            : error && errorText(error, t)
-        }
-      />
-      <div className="room-layout">
-        <section className="chat-panel room-chat" aria-label={t("Session chat", "محادثة الجلسة")}>
-          <div className="participants">
-            {participants.map((p) => (
-              <span key={p.id} className={`chip ${p.isAI ? "ai" : ""}`}>
-                {p.isAI && <Icon name="spark" size={14} />}
-                {p.name}
-              </span>
-            ))}
-          </div>
-          <div className="messages" role="log" ref={log}>
-            {messages.map((m, i) => (
-              <div key={i} className={`message ${m.from}`}>
-                <small className="who">{m.name}</small>
-                {m.text}
-              </div>
-            ))}
-            {typing && <div className="message ai typing">…</div>}
-          </div>
-          <form className="chat-input" onSubmit={send}>
-            <input
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              maxLength={2000}
-              placeholder="Type in English…"
-              dir="ltr"
-              aria-label={t("Session message", "رسالة للجلسة")}
-              disabled={!ready}
-            />
-            <button
-              type="submit"
-              disabled={!ready || !input.trim()}
-              aria-label={t("Send", "إرسال")}
-            >
-              <Icon name="send" />
-            </button>
-          </form>
-        </section>
-        <aside className="panel invite-panel">
-          <h2>{t("English practice", "تدريب الإنجليزية")}</h2>
-          <p role="status">
-            {!connected
-              ? t("Connecting to the session…", "جارٍ الاتصال بالجلسة…")
-              : !ready
-                ? t("Waiting for your friend to join…", "بانتظار انضمام صديقك…")
-                : t(
-                    "Your friend is here. Start with a sentence in English!",
-                    "صديقك هنا. ابدأ بجملة بالإنجليزية!",
-                  )}
-          </p>
-          <p>{t("Voice is coming soon.", "الصوت قريباً.")}</p>
-        </aside>
-      </div>
     </div>
   );
 }

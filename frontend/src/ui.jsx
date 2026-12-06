@@ -11,6 +11,7 @@ const paths = {
     "M10 3h4l1 3 3 1 3-1 2 4-2 2v2l2 2-2 4-3-1-3 1-1 3h-4l-1-3-3-1-3 1-2-4 2-2v-2l-2-2 2-4 3 1 3-1 1-3ZM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z",
   bell: "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4",
   mic: "M8 6a4 4 0 0 1 8 0v5a4 4 0 0 1-8 0V6ZM5 11a7 7 0 0 0 14 0M12 18v4M8 22h8",
+  stop: "M6 6h12v12H6z",
   play: "m8 5 11 7-11 7V5Z",
   check: "m5 12 4 4L19 6",
   arrow: "m15 18-6-6 6-6",
@@ -72,8 +73,23 @@ export function errorText(error, t) {
     ),
     username_taken: t("That username is already taken.", "اسم المستخدم مستخدم بالفعل."),
     voice_unavailable: t(
-      "Voice is coming soon. Please use text.",
-      "الصوت قريباً. يمكنك الكتابة الآن.",
+      "The voice service is unavailable. You can still type.",
+      "الخدمة الصوتية غير متاحة. لا يزال بإمكانك الكتابة.",
+    ),
+    voice_no_transcript: t(
+      "No speech was recognized. Try recording again or type.",
+      "لم نتعرّف على كلام في التسجيل. حاول مجدداً أو اكتب رسالتك.",
+    ),
+    voice_format: t("This recording format is unsupported.", "صيغة التسجيل غير مدعومة."),
+    voice_too_long: t("Try a shorter recording.", "حاول إرسال تسجيل أقصر."),
+    voice_too_large: t("The recording is too large.", "حجم التسجيل كبير جداً."),
+    microphone_unavailable: t(
+      "Could not access the microphone. Check your browser permissions.",
+      "تعذّر الوصول إلى الميكروفون. تحقّق من أذونات المتصفح.",
+    ),
+    session_busy: t(
+      "Wait for the tutor before sending another message.",
+      "انتظر رد المساعد قبل إرسال رسالة أخرى.",
     ),
   };
   return (

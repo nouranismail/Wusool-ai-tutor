@@ -1,40 +1,62 @@
-"""Stable voice contracts for the upcoming STT and TTS providers."""
+"""Authenticated speech recognition, synthesis, and tutor chat."""
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from sqlalchemy.orm import Session
 
-from backend.app.core.dependencies import get_current_child
-from backend.app.core.errors import ApiError
+from backend.app.core.dependencies import get_current_child, get_db
 from backend.app.db.models.child import Child
 from backend.app.schemas.voice import STTResponse, TTSRequest, VoiceChatResponse
+from backend.app.services import chat_service, voice_service
+from backend.app.services.ai_runtime import AIRuntime, get_ai_runtime
+from backend.app.services.curriculum_catalog import CurriculumCatalog, get_curriculum_catalog
 
 router = APIRouter()
-unavailable = {501: {"description": "Voice provider not connected"}}
-
-
-def voice_unavailable() -> None:
-    raise ApiError(501, "voice_unavailable", "Voice is not available yet. Please use text.")
 
 
 @router.get("/voice/capabilities")
 def voice_capabilities(_: Child = Depends(get_current_child)):
-    return {"stt": False, "tts": False, "chat": False, "sessionVoice": False}
+    return voice_service.capabilities()
 
 
-@router.post("/voice/stt", response_model=STTResponse, responses=unavailable)
-async def speech_to_text(audio: UploadFile = File(...), lang: Literal["ar", "en"] = Form("ar"), _: Child = Depends(get_current_child)):
-    voice_unavailable()
-
-
-@router.post("/voice/chat", response_model=VoiceChatResponse, responses=unavailable)
-async def voice_chat(
-    audio: UploadFile = File(...), lang: Literal["ar", "en"] = Form("ar"),
-    lessonId: str = Form(""), conversationId: str | None = Form(None),
-    subject: str = Form("english"), _: Child = Depends(get_current_child),
+@router.post("/voice/stt", response_model=STTResponse)
+async def speech_to_text(
+    audio: UploadFile = File(...),
+    lang: Literal["ar", "en"] = Form("ar"),
+    _: Child = Depends(get_current_child),
 ):
-    voice_unavailable()
+    return STTResponse(text=await voice_service.transcribe(audio, lang))
 
 
-@router.post("/voice/tts", response_class=Response, responses={200: {"content": {"audio/mpeg": {}}}, **unavailable})
+@router.post("/voice/chat", response_model=VoiceChatResponse)
+async def voice_chat(
+    audio: UploadFile = File(...),
+    lang: Literal["ar", "en"] = Form("ar"),
+    lessonId: str = Form("", max_length=100),
+    conversationId: str | None = Form(None),
+    subject: str = Form("english"),
+    child: Child = Depends(get_current_child),
+    db: Session = Depends(get_db),
+    runtime: AIRuntime = Depends(get_ai_runtime),
+    catalog: CurriculumCatalog = Depends(get_curriculum_catalog),
+):
+    # Release the database connection while waiting for the speech provider.
+    db.expunge(child)
+    db.rollback()
+    transcript = await voice_service.transcribe_message(audio, lang)
+    try:
+        turn = await chat_service.send_chat_message(
+            runtime, catalog, db, child, message=transcript, lesson_id=lessonId,
+            lang=lang, conversation_id=conversationId, subject=subject,
+        )
+    except chat_service.ConversationNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return VoiceChatResponse(transcript=transcript, reply=turn.reply, conversationId=turn.conversationId)
+
+
+@router.post("/voice/tts", response_class=Response, responses={200: {"content": {"audio/mpeg": {}}}})
 async def text_to_speech(body: TTSRequest, _: Child = Depends(get_current_child)):
-    voice_unavailable()
+    audio = await voice_service.synthesize(body.text, body.lang)
+    return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { getChatHistory, sendChatMessage } from "./api/chat";
 import { completeLesson } from "./api/progress";
 import { checkExercise, findLesson, getExercises, getExplanation } from "./api/study";
+import { voiceChat } from "./api/voice";
+import { useVoiceRecorder } from "./hooks/useVoiceRecorder";
 import { errorText, Icon, Notice, subjectLabel } from "./ui";
 
 export function LessonPicker({ t, lang, catalog, loadError, onOpen, defaultMode = "explain" }) {
@@ -204,7 +206,7 @@ function useActiveSeconds(key) {
     );
 }
 
-export function TutorChat({ lesson, lang, t, speak, readAloud, voice }) {
+export function TutorChat({ lesson, lang, t, speak, stopSpeaking, readAloud, voice }) {
   const [history, setHistory] = useState(null);
   const [historyError, setHistoryError] = useState(null);
   const [reload, setReload] = useState(0);
@@ -213,8 +215,13 @@ export function TutorChat({ lesson, lang, t, speak, readAloud, voice }) {
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState("");
   const log = useRef(null);
+  const voiceRequest = useRef(null);
+  const recorder = useVoiceRecorder();
   const lessonId = lesson?.id || "";
   const subject = lesson?.subject || "english";
+  const canRecord = voice?.chat && recorder.supported;
+  const capturing = recorder.starting || recorder.recording;
+  useEffect(() => () => voiceRequest.current?.abort(), []);
   useEffect(() => {
     let current = true;
     getChatHistory({ lessonId, subject })
@@ -231,10 +238,65 @@ export function TutorChat({ lesson, lang, t, speak, readAloud, voice }) {
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [history, sending, busy]);
+
+  function showTurn(message, response) {
+    setHistory((prev) => ({
+      conversationId: response.conversationId,
+      messages: [
+        ...prev.messages,
+        { from: "user", text: message },
+        { from: "ai", text: response.reply },
+      ],
+    }));
+    if (readAloud) speak(response.reply);
+  }
+
+  async function sendRecording(audio) {
+    if (!audio?.size) {
+      setError({ code: "voice_no_transcript" });
+      return;
+    }
+    const controller = new AbortController();
+    voiceRequest.current = controller;
+    setBusy(true);
+    try {
+      const response = await voiceChat(
+        audio,
+        {
+          lessonId,
+          subject,
+          lang,
+          conversationId: history.conversationId,
+        },
+        controller.signal,
+      );
+      if (!controller.signal.aborted) showTurn(response.transcript, response);
+    } catch (err) {
+      if (!controller.signal.aborted) setError(err);
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+      if (voiceRequest.current === controller) voiceRequest.current = null;
+    }
+  }
+
+  async function toggleRecording() {
+    if (recorder.recording) {
+      recorder.stop();
+      return;
+    }
+    stopSpeaking();
+    setError(null);
+    try {
+      await recorder.start(sendRecording);
+    } catch {
+      setError({ code: "microphone_unavailable" });
+    }
+  }
+
   async function send(e) {
     e.preventDefault();
     const message = input.trim();
-    if (!message || !history || busy) return;
+    if (!message || !history || busy || capturing) return;
     setSending(message);
     setInput("");
     setBusy(true);
@@ -247,15 +309,7 @@ export function TutorChat({ lesson, lang, t, speak, readAloud, voice }) {
         lang,
         conversationId: history.conversationId,
       });
-      setHistory((prev) => ({
-        conversationId: response.conversationId,
-        messages: [
-          ...prev.messages,
-          { from: "user", text: message },
-          { from: "ai", text: response.reply },
-        ],
-      }));
-      if (readAloud) speak(response.reply);
+      showTurn(message, response);
     } catch (err) {
       setError(err);
       setInput(message);
@@ -297,6 +351,7 @@ export function TutorChat({ lesson, lang, t, speak, readAloud, voice }) {
                 className="listen-btn"
                 onClick={() => speak(m.text)}
                 aria-label={t("Read this reply", "قراءة الرد")}
+                disabled={capturing}
               >
                 <Icon name="volume" size={17} />
               </button>
@@ -330,7 +385,11 @@ export function TutorChat({ lesson, lang, t, speak, readAloud, voice }) {
             t("Explain more simply", "اشرح بطريقة أبسط"),
             t("Give me an example", "أعطني مثالاً"),
           ].map((prompt) => (
-            <button key={prompt} onClick={() => setInput(prompt)} disabled={!history || busy}>
+            <button
+              key={prompt}
+              onClick={() => setInput(prompt)}
+              disabled={!history || busy || capturing}
+            >
               {prompt}
             </button>
           ))}
@@ -344,18 +403,41 @@ export function TutorChat({ lesson, lang, t, speak, readAloud, voice }) {
           onChange={(e) => setInput(e.target.value)}
           placeholder={t("Type your question…", "اكتب سؤالك هنا…")}
           aria-label={t("Message to Wusool", "رسالة إلى وصول")}
-          disabled={!history || busy}
+          disabled={!history || busy || capturing}
         />
+        {canRecord && (
+          <button
+            type="button"
+            className="record-button"
+            onClick={toggleRecording}
+            disabled={!history || busy || recorder.starting}
+            aria-pressed={recorder.recording}
+            aria-label={
+              recorder.recording
+                ? t("Stop recording and send", "أوقف التسجيل وأرسل")
+                : t("Record a message", "سجّل رسالة")
+            }
+          >
+            <Icon name={recorder.recording ? "stop" : "mic"} />
+          </button>
+        )}
         <button
           type="submit"
-          disabled={!history || busy || !input.trim()}
+          disabled={!history || busy || capturing || !input.trim()}
           aria-label={t("Send", "إرسال")}
         >
           <Icon name="send" />
         </button>
       </form>
-      {voice && !voice.chat && (
-        <small className="voice-hint">{t("Voice is coming soon.", "الصوت قريباً.")}</small>
+      {recorder.recording && (
+        <div className="chat-suggestions">
+          <small role="status">
+            {t("Recording. Press stop to send.", "جارٍ التسجيل. اضغط إيقاف للإرسال.")}
+          </small>
+          <button type="button" onClick={recorder.cancel}>
+            {t("Cancel recording", "إلغاء التسجيل")}
+          </button>
+        </div>
       )}
     </aside>
   );
@@ -372,6 +454,7 @@ export function Learning({
   t,
   me,
   speak,
+  stopSpeaking,
   prefs,
   voice,
   progress,
@@ -477,7 +560,11 @@ export function Learning({
     setFeedback(null);
   }
   const chat = (
-    <TutorChat lesson={lesson} {...{ lang, t, speak, voice }} readAloud={prefs.readAloud} />
+    <TutorChat
+      lesson={lesson}
+      {...{ lang, t, speak, stopSpeaking, voice }}
+      readAloud={prefs.readAloud}
+    />
   );
   return (
     <div className="page learning-page">

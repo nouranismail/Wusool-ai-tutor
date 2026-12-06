@@ -2351,6 +2351,15 @@ dialog.modal-card > h2 {
 .invite-panel {
   padding: 16px;
 }
+.room-voice-controls {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}
+.record-button[aria-pressed="true"] {
+  background: #9e312b;
+  color: white;
+}
 .invite-row {
   display: grid;
   grid-template-columns: auto 1fr auto auto;

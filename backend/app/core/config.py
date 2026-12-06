@@ -103,6 +103,12 @@ class Settings:
         lang.lower() for lang in _env_csv("SUPPORTED_LANGUAGES", ["ar", "en"])
     ]
 
+    # Voice and WebRTC
+    groq_api_key: str = os.getenv("GROQ_API_KEY", "").strip()
+    rtc_stun_urls: list[str] = _env_csv("RTC_STUN_URLS", ["stun:stun.l.google.com:19302"])
+    rtc_turn_urls: list[str] = _env_csv("RTC_TURN_URLS", [])
+    rtc_turn_secret: str = os.getenv("RTC_TURN_SECRET", "")
+
     # AI Core / Ollama
     ollama_base_url: str = os.getenv("WUSOOL_OLLAMA_BASE_URL") or "http://localhost:11434"
     ollama_model: str = os.getenv("WUSOOL_OLLAMA_MODEL", "qwen3:1.7b")
