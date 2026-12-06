@@ -206,7 +206,7 @@ function useActiveSeconds(key) {
     );
 }
 
-export function TutorChat({ lesson, lang, t, speak, stopSpeaking, readAloud, voice }) {
+export function TutorChat({ lesson, lang, t, speak, stopSpeaking, voice }) {
   const [history, setHistory] = useState(null);
   const [historyError, setHistoryError] = useState(null);
   const [reload, setReload] = useState(0);
@@ -215,13 +215,13 @@ export function TutorChat({ lesson, lang, t, speak, stopSpeaking, readAloud, voi
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState("");
   const log = useRef(null);
-  const voiceRequest = useRef(null);
+  const turnRequest = useRef(null);
   const recorder = useVoiceRecorder();
   const lessonId = lesson?.id || "";
   const subject = lesson?.subject || "english";
   const canRecord = voice?.chat && recorder.supported;
   const capturing = recorder.starting || recorder.recording;
-  useEffect(() => () => voiceRequest.current?.abort(), []);
+  useEffect(() => () => turnRequest.current?.abort(), []);
   useEffect(() => {
     let current = true;
     getChatHistory({ lessonId, subject })
@@ -239,44 +239,45 @@ export function TutorChat({ lesson, lang, t, speak, stopSpeaking, readAloud, voi
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [history, sending, busy]);
 
-  function showTurn(message, response) {
-    setHistory((prev) => ({
-      conversationId: response.conversationId,
-      messages: [
-        ...prev.messages,
-        { from: "user", text: message },
-        { from: "ai", text: response.reply },
-      ],
-    }));
-    if (readAloud) speak(response.reply);
+  async function submitTurn(send, typedMessage) {
+    if (!history || turnRequest.current) return;
+    const controller = new AbortController();
+    turnRequest.current = controller;
+    setBusy(true);
+    setError(null);
+    const context = { lessonId, subject, lang, conversationId: history.conversationId };
+    try {
+      const response = await send(context, controller.signal);
+      if (controller.signal.aborted) return;
+      setHistory((prev) => ({
+        conversationId: response.conversationId,
+        messages: [
+          ...prev.messages,
+          { from: "user", text: response.transcript || typedMessage },
+          { from: "ai", text: response.reply },
+        ],
+      }));
+      speak(response.reply, { enqueue: true });
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setError(err);
+        if (typedMessage) setInput(typedMessage);
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setSending("");
+        setBusy(false);
+      }
+      if (turnRequest.current === controller) turnRequest.current = null;
+    }
   }
 
-  async function sendRecording(audio) {
+  function sendRecording(audio) {
     if (!audio?.size) {
       setError({ code: "voice_no_transcript" });
       return;
     }
-    const controller = new AbortController();
-    voiceRequest.current = controller;
-    setBusy(true);
-    try {
-      const response = await voiceChat(
-        audio,
-        {
-          lessonId,
-          subject,
-          lang,
-          conversationId: history.conversationId,
-        },
-        controller.signal,
-      );
-      if (!controller.signal.aborted) showTurn(response.transcript, response);
-    } catch (err) {
-      if (!controller.signal.aborted) setError(err);
-    } finally {
-      if (!controller.signal.aborted) setBusy(false);
-      if (voiceRequest.current === controller) voiceRequest.current = null;
-    }
+    void submitTurn((context, signal) => voiceChat(audio, context, signal));
   }
 
   async function toggleRecording() {
@@ -296,27 +297,13 @@ export function TutorChat({ lesson, lang, t, speak, stopSpeaking, readAloud, voi
   async function send(e) {
     e.preventDefault();
     const message = input.trim();
-    if (!message || !history || busy || capturing) return;
+    if (!message || !history || busy || capturing || turnRequest.current) return;
     setSending(message);
     setInput("");
-    setBusy(true);
-    setError(null);
-    try {
-      const response = await sendChatMessage({
-        message,
-        lessonId,
-        subject,
-        lang,
-        conversationId: history.conversationId,
-      });
-      showTurn(message, response);
-    } catch (err) {
-      setError(err);
-      setInput(message);
-    } finally {
-      setSending("");
-      setBusy(false);
-    }
+    await submitTurn(
+      (context, signal) => sendChatMessage({ ...context, message }, signal),
+      message,
+    );
   }
   return (
     <aside className="chat-panel" tabIndex={-1} aria-label={t("Wusool assistant", "مساعد وصول")}>
@@ -346,7 +333,7 @@ export function TutorChat({ lesson, lang, t, speak, stopSpeaking, readAloud, voi
         {history?.messages.map((m, i) => (
           <div className={`message ${m.from}`} key={i}>
             {m.text}
-            {readAloud && m.from === "ai" && (
+            {m.from === "ai" && (
               <button
                 className="listen-btn"
                 onClick={() => speak(m.text)}
@@ -429,6 +416,14 @@ export function TutorChat({ lesson, lang, t, speak, stopSpeaking, readAloud, voi
           <Icon name="send" />
         </button>
       </form>
+      {voice && !canRecord && (
+        <small className="voice-hint">
+          {t(
+            "Voice messages are unavailable. You can still type.",
+            "الرسائل الصوتية غير متاحة. يمكنك الكتابة.",
+          )}
+        </small>
+      )}
       {recorder.recording && (
         <div className="chat-suggestions">
           <small role="status">
@@ -455,7 +450,6 @@ export function Learning({
   me,
   speak,
   stopSpeaking,
-  prefs,
   voice,
   progress,
   refreshProgress,
@@ -559,13 +553,7 @@ export function Learning({
     setAnswer("");
     setFeedback(null);
   }
-  const chat = (
-    <TutorChat
-      lesson={lesson}
-      {...{ lang, t, speak, stopSpeaking, voice }}
-      readAloud={prefs.readAloud}
-    />
-  );
+  const chat = <TutorChat lesson={lesson} {...{ lang, t, speak, stopSpeaking, voice }} />;
   return (
     <div className="page learning-page">
       <div className="learning-head">

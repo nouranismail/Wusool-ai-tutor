@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export function useSpeechPlayer(paused = false) {
   const pending = useRef([]);
   const active = useRef(null);
   const pauseQueue = useRef(paused);
+  const [speaking, setSpeaking] = useState(false);
 
   const release = useCallback((current) => {
     active.current = null;
+    setSpeaking(false);
     current.controller.abort();
     if (current.audio) {
       current.audio.onended = null;
@@ -33,6 +35,7 @@ export function useSpeechPlayer(paused = false) {
       const { text, lang, loadAudio } = pending.current.shift();
       const current = { controller: new AbortController() };
       active.current = current;
+      setSpeaking(true);
       function finish() {
         if (active.current !== current) return;
         release(current);
@@ -92,5 +95,5 @@ export function useSpeechPlayer(paused = false) {
   }, [paused, playNext]);
   useEffect(() => stop, [stop]);
 
-  return { play, stop };
+  return { play, stop, speaking };
 }

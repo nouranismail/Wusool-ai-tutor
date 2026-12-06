@@ -140,6 +140,7 @@ class AIRuntime:
             base_url=settings.ollama_base_url,
             model=settings.ollama_model,
             timeout=settings.ollama_timeout,
+            context_tokens=settings.ollama_context_tokens,
             temperature=settings.temperature,
             think=settings.ollama_think,
             max_tokens=settings.max_tokens,

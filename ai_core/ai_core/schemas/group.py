@@ -24,10 +24,11 @@ class GroupModerationRequest(StrictModel):
     latest_student_answer: str
     language: Literal["ar", "en"] = "ar"
     conversation_history: list[dict[str, str]] = Field(default_factory=list)
+    conversation_practice: bool = False
 
     @model_validator(mode="after")
     def _ensure_context_or_rag(self):
-        if not self.textbook_context and not self.use_rag:
+        if not self.textbook_context and not self.use_rag and not self.conversation_practice:
             raise ValueError("Provide textbook_context or enable use_rag=True.")
         return self
 

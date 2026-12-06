@@ -78,7 +78,7 @@ async def send_chat_message(
     prior_rows = (
         db.query(Message)
         .filter(Message.conversation_id == conv_id)
-        .order_by(Message.id.desc()).limit(10)
+        .order_by(Message.id.desc()).limit(20)
         .all()
     )
     history = [
@@ -93,7 +93,7 @@ async def send_chat_message(
     context_text, pre_sources = await resolve_lesson_context(
         runtime=runtime,
         catalog_lesson=catalog_lesson,
-        query=f"{lesson_title} {message}",
+        query=f"{lesson_title} {message}" if catalog_lesson else message,
         subject=subject,
         grade=child.grade,
         lesson_title=catalog_lesson.lesson_title if catalog_lesson else None,

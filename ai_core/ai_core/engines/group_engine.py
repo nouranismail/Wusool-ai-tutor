@@ -22,33 +22,53 @@ class GroupEngine:
             and p.opted_in_to_explain and p.demonstrated_topic_strength
         ]
         lang = request.language
-        context_text, sources = await resolve_curriculum_context(
-            rag=self.rag,
-            provided_context=request.textbook_context,
-            use_rag=request.use_rag,
-            query=f"{request.lesson_title} {request.current_question}",
-            subject=request.subject,
-            grade=request.grade,
-            language=lang,
-            lesson_title=request.lesson_title,
-            top_k=request.rag_top_k,
+        context_text = request.textbook_context
+        sources = []
+        if not request.conversation_practice:
+            context_text, sources = await resolve_curriculum_context(
+                rag=self.rag,
+                provided_context=context_text,
+                use_rag=request.use_rag,
+                query=f"{request.lesson_title} {request.current_question} {request.latest_student_answer}",
+                subject=request.subject,
+                grade=request.grade,
+                language=lang,
+                lesson_title=request.lesson_title,
+                top_k=request.rag_top_k,
+            )
+        members = {p.participant_id: p.display_name for p in request.participants}
+        latest_name = members.get(request.latest_speaker_id, request.latest_speaker_id)
+        system = [
+            build_system(lang, group_prompt(lang)),
+            f"Participants (ID to name): {members}",
+            f"Eligible peer IDs: {[p.participant_id for p in eligible]}. Use only these IDs for invitations.",
+            f"Write moderator_message in {'Arabic' if lang == 'ar' else 'English'}.",
+            "Address the latest speaker's actual message. Answer their question directly when they ask one. "
+            "Use previous turns to resolve references; do not respond again to an earlier message.",
+            "Return JSON with moderator_message, action, invited_participant_id, and a short reason.",
+        ]
+        if context_text:
+            system.append(curriculum_block(request.subject, request.lesson_title, context_text[:6000]))
+        if request.conversation_practice:
+            system.append(
+                "This is English conversation practice. Discuss the topic the latest speaker brings up. "
+                "Remember which child said what. Give a short, natural reply. Ask at most one follow-up, "
+                "and only when it helps; do not ask one instead of answering the child's question."
+            )
+        if request.current_question:
+            system.append(f"Practice question already asked: {request.current_question}")
+        history = [
+            turn if "role" in turn else {
+                "role": "assistant" if turn.get("speaker") == "Wusool AI" else "user",
+                "content": f"{turn.get('speaker', 'Student')}: {turn.get('text', '')}",
+            }
+            for turn in request.conversation_history
+        ]
+        result = await generate_response(
+            self.llm, GroupModerationResponse, "\n\n".join(system),
+            f"{latest_name} ({request.latest_speaker_id}): {request.latest_student_answer}",
+            history=history,
         )
-        prompt = (
-            f"{curriculum_block(request.subject, request.lesson_title, context_text)}\n"
-            f"PARTICIPANTS: {[p.model_dump() for p in request.participants]}\n"
-            f"ELIGIBLE PEER IDS: {[p.participant_id for p in eligible]}\n"
-            f"CURRENT QUESTION: {request.current_question}\n"
-            f"LATEST SPEAKER: {request.latest_speaker_id}\n"
-            f"LATEST ANSWER: {request.latest_student_answer}\n"
-            f"HISTORY: {request.conversation_history}\n"
-            f"Write moderator_message in {'Arabic' if lang == 'ar' else 'English'}, as a direct reply to the students. "
-            "In an English conversation, respond briefly to what they said and ask a simple follow-up. "
-            "Return JSON with moderator_message, "
-            "action ('acknowledge' | 'invite_peer' | 'explain' | 'ask_followup' | 'redirect' | 'end_turn'), "
-            "invited_participant_id, reason. "
-            "Only invite an ID from ELIGIBLE PEER IDS. If none are eligible, do not invite anyone."
-        )
-        result = await generate_response(self.llm, GroupModerationResponse, build_system(lang, group_prompt(lang)), prompt)
         if result.invited_participant_id and result.invited_participant_id not in {
             p.participant_id for p in eligible
         }:

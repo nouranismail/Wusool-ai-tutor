@@ -93,12 +93,33 @@ def validate_response(schema: type[BaseModel], payload: dict):
         raise LLMError(f"Model response did not match {schema.__name__}: {issues}") from exc
 
 
-async def generate_response(llm: LLMService, schema: type[BaseModel], system: str, prompt: str):
+def recent_dialogue(history: list[dict[str, str]], max_chars: int = 6000) -> list[dict[str, str]]:
+    """Keep complete recent messages in order, within a budget separate from the textbook."""
+    messages = []
+    for turn in reversed(history):
+        role, content = turn.get("role"), turn.get("content", "").strip()
+        if role not in ("user", "assistant") or not content:
+            continue
+        if len(content) > max_chars:
+            break
+        messages.append({"role": role, "content": content})
+        max_chars -= len(content)
+    return list(reversed(messages))
+
+
+async def generate_response(
+    llm: LLMService, schema: type[BaseModel], system: str, prompt: str,
+    *, history: list[dict[str, str]] | None = None,
+):
+    dialogue = recent_dialogue(history or [])
     if isinstance(llm, OllamaService):
         output_schema = schema.model_json_schema()
         # Citations are populated by the engines from retrieval, never generated.
         output_schema.get("properties", {}).pop("retrieved_sources", None)
-        payload = await llm.generate_json(system, prompt, schema=output_schema)
+        payload = await llm.generate_json(system, prompt, schema=output_schema, history=dialogue)
     else:
+        if dialogue:
+            transcript = "\n".join(f"{turn['role']}: {turn['content']}" for turn in dialogue)
+            prompt = f"Earlier dialogue:\n{transcript}\n\nLatest turn:\n{prompt}"
         payload = await llm.generate_json(system, prompt)
     return validate_response(schema, payload)

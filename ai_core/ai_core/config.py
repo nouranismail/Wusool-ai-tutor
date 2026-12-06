@@ -22,6 +22,7 @@ class Settings:
     ollama_base_url: str = os.getenv("WUSOOL_OLLAMA_BASE_URL", "http://localhost:11434")
     ollama_model: str = os.getenv("WUSOOL_OLLAMA_MODEL", "qwen3:1.7b")
     ollama_timeout: float = float(os.getenv("WUSOOL_OLLAMA_TIMEOUT", "90"))
+    ollama_context_tokens: int = int(os.getenv("WUSOOL_OLLAMA_CONTEXT_TOKENS", "8192"))
     ollama_think: bool = _env_bool("WUSOOL_OLLAMA_THINK", False)
     default_language: str = os.getenv("WUSOOL_DEFAULT_LANGUAGE", "ar")
     temperature: float = float(os.getenv("WUSOOL_TEMPERATURE", "0.3"))

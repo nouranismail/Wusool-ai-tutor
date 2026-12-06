@@ -27,16 +27,20 @@ class TutorEngine:
             lesson_title=request.lesson_title,
             top_k=request.rag_top_k,
         )
-        prompt = (
-            f"{curriculum_block(request.subject, request.lesson_title, context_text)}\n"
-            f"GRADE: {request.student.grade}\n"
-            f"CONVERSATION HISTORY: {request.conversation_history}\n"
-            f"STUDENT MESSAGE: {request.student_message}\n"
+        system = (
+            f"{build_system(lang, tutor_prompt(lang))}\n\n"
+            f"{curriculum_block(request.subject, request.lesson_title, context_text[:6000])}\n"
+            f"Grade: {request.student.grade}\n"
             f"Write your tutor reply in {'Arabic' if lang == 'ar' else 'English'}. "
             "The JSON message field is your actual answer to the student, not a copy of their message. "
-            "The ask_question field is a boolean; put any follow-up question inside your reply."
+            "The ask_question field is a boolean; put any follow-up question inside your reply. "
+            "Answer the latest student message. Use earlier dialogue to resolve references and remember what was said."
         )
-        result = await generate_response(self.llm, TutorResponse, build_system(lang, tutor_prompt(lang)), prompt)
+        if "audio_friendly" in request.student.accessibility_needs:
+            system += "\nWrite for listening: say symbols aloud and describe essential visuals in words."
+        result = await generate_response(
+            self.llm, TutorResponse, system, request.student_message, history=request.conversation_history,
+        )
         if sources:
             result.retrieved_sources = sources
         return result

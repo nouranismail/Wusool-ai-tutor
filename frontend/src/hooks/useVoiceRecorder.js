@@ -20,53 +20,56 @@ export function useVoiceRecorder() {
 
   useEffect(() => cancel, [cancel]);
 
-  async function start(onRecorded, stream) {
-    if (capture.current) return;
-    const current = { ownsStream: !stream };
-    capture.current = current;
-    setState("starting");
-    try {
-      current.stream = stream || (await openMicrophone());
-      if (capture.current !== current) {
-        if (current.ownsStream) stopMicrophone(current.stream);
-        return;
+  const start = useCallback(
+    async (onRecorded, stream) => {
+      if (capture.current) return;
+      const current = { ownsStream: !stream };
+      capture.current = current;
+      setState("starting");
+      try {
+        current.stream = stream || (await openMicrophone());
+        if (capture.current !== current) {
+          if (current.ownsStream) stopMicrophone(current.stream);
+          return;
+        }
+        const mimeType = formats.find((type) => MediaRecorder.isTypeSupported(type));
+        const recorder = new MediaRecorder(current.stream, {
+          ...(mimeType && { mimeType }),
+          audioBitsPerSecond: 32_000,
+        });
+        current.recorder = recorder;
+        const chunks = [];
+        recorder.ondataavailable = (event) => {
+          if (event.data.size) chunks.push(event.data);
+        };
+        recorder.onstop = () => {
+          if (capture.current !== current) return;
+          const audio = new Blob(chunks, { type: recorder.mimeType || chunks[0]?.type });
+          cancel();
+          onRecorded(audio);
+        };
+        recorder.onerror = () => {
+          if (capture.current !== current) return;
+          cancel();
+          onRecorded(null);
+        };
+        recorder.start();
+        current.timer = setTimeout(() => {
+          if (recorder.state === "recording") recorder.stop();
+        }, MAX_RECORDING_MS);
+        setState("recording");
+      } catch (error) {
+        if (capture.current !== current) return;
+        cancel();
+        throw error;
       }
-      const mimeType = formats.find((type) => MediaRecorder.isTypeSupported(type));
-      const recorder = new MediaRecorder(current.stream, {
-        ...(mimeType && { mimeType }),
-        audioBitsPerSecond: 32_000,
-      });
-      current.recorder = recorder;
-      const chunks = [];
-      recorder.ondataavailable = (event) => {
-        if (event.data.size) chunks.push(event.data);
-      };
-      recorder.onstop = () => {
-        if (capture.current !== current) return;
-        const audio = new Blob(chunks, { type: recorder.mimeType || chunks[0]?.type });
-        cancel();
-        onRecorded(audio);
-      };
-      recorder.onerror = () => {
-        if (capture.current !== current) return;
-        cancel();
-        onRecorded(null);
-      };
-      recorder.start();
-      current.timer = setTimeout(() => {
-        if (recorder.state === "recording") recorder.stop();
-      }, MAX_RECORDING_MS);
-      setState("recording");
-    } catch (error) {
-      if (capture.current !== current) return;
-      cancel();
-      throw error;
-    }
-  }
+    },
+    [cancel],
+  );
 
-  function stop() {
+  const stop = useCallback(() => {
     if (capture.current?.recorder?.state === "recording") capture.current.recorder.stop();
-  }
+  }, []);
 
   return {
     supported: typeof MediaRecorder !== "undefined" && microphoneSupported(),

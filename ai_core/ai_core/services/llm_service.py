@@ -21,6 +21,7 @@ class OllamaService:
         temperature: float | None = None,
         think: bool | None = None,
         max_tokens: int | None = None,
+        context_tokens: int | None = None,
     ):
         self.base_url = (base_url or settings.ollama_base_url).strip().rstrip("/").removesuffix("/api/chat").removesuffix("/api")
         self.model = model or settings.ollama_model
@@ -28,8 +29,12 @@ class OllamaService:
         self.temperature = settings.temperature if temperature is None else temperature
         self.think = settings.ollama_think if think is None else think
         self.max_tokens = settings.max_tokens if max_tokens is None else max_tokens
+        self.context_tokens = settings.ollama_context_tokens if context_tokens is None else context_tokens
 
-    async def generate_json(self, system: str, prompt: str, *, schema: dict | None = None) -> dict[str, Any]:
+    async def generate_json(
+        self, system: str, prompt: str, *, schema: dict | None = None,
+        history: list[dict[str, str]] | None = None,
+    ) -> dict[str, Any]:
         payload = {
             "model": self.model,
             "stream": False,
@@ -38,9 +43,14 @@ class OllamaService:
             "think": self.think,
             "messages": [
                 {"role": "system", "content": system},
+                *(history or []),
                 {"role": "user", "content": prompt},
             ],
-            "options": {"temperature": self.temperature, "num_predict": self.max_tokens},
+            "options": {
+                "temperature": self.temperature,
+                "num_predict": self.max_tokens,
+                "num_ctx": self.context_tokens,
+            },
         }
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:

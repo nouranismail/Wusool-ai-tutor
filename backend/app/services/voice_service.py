@@ -55,7 +55,7 @@ def _audio_suffix(audio: UploadFile) -> str:
     raise ApiError(415, "voice_format", "This audio format is not supported.")
 
 
-def _transcribe(audio: UploadFile, lang: str) -> str:
+def _transcribe(audio: UploadFile, lang: str | None) -> str:
     suffix = _audio_suffix(audio)
     if audio.size is not None and audio.size > MAX_AUDIO_BYTES:
         raise ApiError(413, "voice_too_large", "The recording is too large.")
@@ -74,13 +74,13 @@ def _transcribe(audio: UploadFile, lang: str) -> str:
         return _stt_engine().transcribe(str(path), hint_lang=lang)["text"].strip()
 
 
-async def transcribe(audio: UploadFile, lang: str) -> str:
+async def transcribe(audio: UploadFile, lang: str | None = None) -> str:
     if not capabilities()["stt"]:
         raise ApiError(501, "voice_unavailable", "Speech recognition is not configured.")
     return await run_in_threadpool(_transcribe, audio, lang)
 
 
-async def transcribe_message(audio: UploadFile, lang: str) -> str:
+async def transcribe_message(audio: UploadFile, lang: str | None = None) -> str:
     text = await transcribe(audio, lang)
     if not text:
         raise ApiError(422, "voice_no_transcript", "No speech was recognized. Please try again or type.")

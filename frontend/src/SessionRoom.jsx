@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { connectSessionRoom, getSessionAudio, sendSessionVoice } from "./api/sessions";
+import { useAutomaticVoiceTurns } from "./hooks/useAutomaticVoiceTurns";
 import { useRoomAudio } from "./hooks/useRoomAudio";
 import { useSpeechPlayer } from "./hooks/useSpeechPlayer";
 import { useVoiceRecorder } from "./hooks/useVoiceRecorder";
 import { errorText, Icon, Notice, PageTitle } from "./ui";
+
+const MAX_PENDING_RECORDINGS = 4;
 
 function replyClip(text, url) {
   return { text, lang: "en", loadAudio: url && ((signal) => getSessionAudio(url, signal)) };
@@ -22,19 +25,71 @@ export function SessionRoom({ t, room, child, leave, voice }) {
   const recorder = useVoiceRecorder();
   const { cancel: cancelRecording } = recorder;
   const capturing = recorder.starting || recorder.recording;
-  const { play, stop: stopSpeaking } = useSpeechPlayer(capturing);
+  const { play, stop: stopSpeaking, speaking } = useSpeechPlayer(capturing);
   const live = useRoomAudio(socket, child.id);
   const { onRoomEvent, reset: resetAudio } = live;
   const upload = useRef(null);
+  const pendingRecordings = useRef([]);
   const generation = useRef(null);
   const ready = connected && participants.filter((p) => !p.isAI).length === 2;
   const busy = uploading || typing || capturing;
   const canAskByVoice = voice?.sessionVoice && recorder.supported;
 
+  async function sendRecording(audio, automatic = false) {
+    if (!audio?.size) {
+      if (!automatic) setError({ code: "voice_no_transcript" });
+      return;
+    }
+    if (pendingRecordings.current.length >= MAX_PENDING_RECORDINGS) {
+      setError({ code: "session_busy" });
+      return;
+    }
+    pendingRecordings.current.push({ audio, automatic });
+    if (upload.current) return;
+
+    const controller = new AbortController();
+    upload.current = controller;
+    setUploading(true);
+    setError(null);
+    try {
+      while (!controller.signal.aborted && pendingRecordings.current.length) {
+        const recording = pendingRecordings.current.shift();
+        try {
+          await sendSessionVoice(room.id, recording.audio, controller.signal);
+        } catch (err) {
+          if (
+            !controller.signal.aborted &&
+            (!recording.automatic || err.data?.code !== "voice_no_transcript")
+          ) {
+            setError(err);
+          }
+        }
+      }
+    } finally {
+      if (upload.current === controller) {
+        upload.current = null;
+        setUploading(false);
+      }
+    }
+  }
+
+  const automatic = useAutomaticVoiceTurns(recorder, {
+    paused: speaking || !ready,
+    onRecorded: (audio) => void sendRecording(audio, true),
+    onError: () => setError({ code: "microphone_unavailable" }),
+  });
+  const { disable: stopAutomatic } = automatic;
+
+  useEffect(() => {
+    if (live.micState !== "on") stopAutomatic();
+  }, [live.micState, stopAutomatic]);
+
   useEffect(() => {
     function cancelTurn() {
+      stopAutomatic();
       cancelRecording();
       stopSpeaking();
+      pendingRecordings.current = [];
       upload.current?.abort();
       upload.current = null;
     }
@@ -92,7 +147,16 @@ export function SessionRoom({ t, room, child, leave, voice }) {
       cancelTurn();
       resetAudio();
     };
-  }, [room.id, child.id, onRoomEvent, resetAudio, cancelRecording, stopSpeaking, play]);
+  }, [
+    room.id,
+    child.id,
+    onRoomEvent,
+    resetAudio,
+    cancelRecording,
+    stopSpeaking,
+    stopAutomatic,
+    play,
+  ]);
 
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
@@ -111,26 +175,6 @@ export function SessionRoom({ t, room, child, leave, voice }) {
     setError(null);
   }
 
-  async function sendRecording(audio) {
-    if (!audio?.size) {
-      setError({ code: "voice_no_transcript" });
-      return;
-    }
-    const controller = new AbortController();
-    upload.current = controller;
-    setUploading(true);
-    try {
-      await sendSessionVoice(room.id, audio, controller.signal);
-    } catch (err) {
-      if (!controller.signal.aborted) setError(err);
-    } finally {
-      if (upload.current === controller) {
-        upload.current = null;
-        setUploading(false);
-      }
-    }
-  }
-
   async function toggleRecording() {
     if (recorder.recording) {
       recorder.stop();
@@ -147,6 +191,7 @@ export function SessionRoom({ t, room, child, leave, voice }) {
   }
 
   function muteMicrophone() {
+    stopAutomatic();
     cancelRecording();
     live.mute();
   }
@@ -231,8 +276,8 @@ export function SessionRoom({ t, room, child, leave, voice }) {
               <p>
                 {canAskByVoice
                   ? t(
-                      "Turn on your microphone to talk live with your friend. Use Ask the tutor when you want a spoken reply for both of you.",
-                      "شغّل الميكروفون للتحدّث مباشرة مع صديقك. اختر «اسأل المساعد» لسماع الرد معاً.",
+                      "Turn on your microphone to talk with your friend. Enable voice practice to send your speech to the tutor after each pause.",
+                      "شغّل الميكروفون للتحدّث مع صديقك. فعّل التدريب الصوتي لإرسال كلامك إلى المساعد بعد كل توقّف.",
                     )
                   : t(
                       "Turn on your microphone to talk live with your friend. Type a message to ask the tutor.",
@@ -265,13 +310,38 @@ export function SessionRoom({ t, room, child, leave, voice }) {
                   {t("Play friend audio", "شغّل صوت صديقك")}
                 </button>
               )}
-              {canAskByVoice && (
+              {canAskByVoice && automatic.supported && (
+                <button
+                  className="primary-btn"
+                  aria-pressed={automatic.enabled}
+                  disabled={live.micState !== "on" || (!automatic.enabled && busy)}
+                  onClick={() => {
+                    if (automatic.enabled) stopAutomatic();
+                    else {
+                      setError(null);
+                      void automatic.enable(live.microphone.current);
+                    }
+                  }}
+                >
+                  <Icon name={automatic.enabled ? "stop" : "mic"} size={18} />
+                  {automatic.enabled
+                    ? t("Stop voice practice", "أوقف التدريب الصوتي")
+                    : t("Start voice practice", "ابدأ التدريب الصوتي")}
+                </button>
+              )}
+              {automatic.enabled && (
+                <small role="status">
+                  {capturing
+                    ? t("Recording your turn…", "جارٍ تسجيل كلامك…")
+                    : speaking
+                      ? t("The tutor is speaking…", "المساعد يتحدّث…")
+                      : t("Listening for your next turn…", "المساعد يستمع إلى دورك التالي…")}
+                </small>
+              )}
+              {canAskByVoice && !automatic.enabled && (
                 <button
                   className="primary-btn record-button"
-                  disabled={
-                    !recorder.recording &&
-                    (busy || live.status !== "connected" || live.micState !== "on")
-                  }
+                  disabled={!recorder.recording && (busy || live.micState !== "on")}
                   aria-pressed={recorder.recording}
                   onClick={toggleRecording}
                 >
@@ -281,7 +351,7 @@ export function SessionRoom({ t, room, child, leave, voice }) {
                     : t("Ask the tutor", "اسأل المساعد")}
                 </button>
               )}
-              {uploading && (
+              {uploading && !capturing && (
                 <small role="status">{t("Sending recording…", "جارٍ إرسال التسجيل…")}</small>
               )}
             </div>

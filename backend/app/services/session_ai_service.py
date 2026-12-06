@@ -1,32 +1,14 @@
-"""
-AI Tutor / Group Moderation service for live English practice WebSocket rooms.
-
-Enforces product rules:
-  - Rule 14: the AI Tutor in English sessions ALWAYS responds in English.
-  - Rule 15: a sender's own message is NOT echoed back to them.
-"""
+"""English conversation with AI Core for private practice rooms."""
 from __future__ import annotations
 
 from collections import deque
 from ai_core.schemas.group import GroupModerationRequest, Participant
-from ai_core.schemas.tutor import TutorRequest
-from backend.app.core.config import settings
 from backend.app.db.models.child import Child
-from backend.app.services.ai_runtime import (
-    AIRuntime,
-    build_student_context,
-    resolve_lesson_context,
-)
+from backend.app.services.ai_runtime import AIRuntime
 from backend.app.services.curriculum_catalog import CurriculumCatalog
 
 _ROOM_HISTORY: dict[str, deque[dict[str, str]]] = {}
-_MAX_TURNS = 12
-
-
-def append_room_turn(session_id: str, speaker: str, text: str) -> list[dict[str, str]]:
-    history = _ROOM_HISTORY.setdefault(session_id, deque(maxlen=_MAX_TURNS))
-    history.append({"speaker": speaker, "text": text})
-    return list(history)
+_MAX_MESSAGES = 20
 
 
 def clear_room_history(session_id: str) -> None:
@@ -43,65 +25,29 @@ async def generate_session_ai_reply(
     participants: list[tuple[int, str]],
     message_text: str,
 ) -> str:
-    """
-    Generate an English-only AI reply for a live English practice session.
-    Uses `GroupEngine` when >= 2 human children are in the room, or `TutorEngine`
-    for solo practice (`GroupModerationRequest` requires at least 2 participants).
-    """
-    history = append_room_turn(session_id, speaker_child.name, message_text)
+    history = _ROOM_HISTORY.setdefault(session_id, deque(maxlen=_MAX_MESSAGES))
     catalog_lesson = catalog.resolve(
         session_title, subject="english", grade=speaker_child.grade
     )
-    lesson_title = catalog_lesson.lesson_title if catalog_lesson else session_title
-
-    context_text, _sources = await resolve_lesson_context(
-        runtime=runtime,
-        catalog_lesson=catalog_lesson,
-        query=f"{lesson_title} {message_text}",
-        subject="english",
-        grade=speaker_child.grade,
-        lesson_title=catalog_lesson.lesson_title if catalog_lesson else None,
+    context = catalog_lesson.build_context() if catalog_lesson else ""
+    result = await runtime.group_engine.moderate(
+        GroupModerationRequest(
+            subject="english",
+            grade=speaker_child.grade if speaker_child.grade in (4, 5) else None,
+            lesson_title=catalog_lesson.lesson_title if catalog_lesson else session_title,
+            textbook_context=context if len(context.strip()) >= 10 else None,
+            use_rag=False,
+            participants=[Participant(participant_id=str(pid), display_name=name) for pid, name in participants],
+            current_question="",
+            latest_speaker_id=str(speaker_child.id),
+            latest_student_answer=message_text,
+            language="en",
+            conversation_history=list(history),
+            conversation_practice=True,
+        )
     )
-
-    if len(participants) >= 2:
-        group_participants = [Participant(participant_id=str(pid), display_name=pname) for pid, pname in participants]
-        grade = speaker_child.grade if speaker_child.grade in (4, 5) else None
-        mod_resp = await runtime.group_engine.moderate(
-            GroupModerationRequest(
-                subject="english",
-                grade=grade,  # type: ignore[arg-type]
-                lesson_title=lesson_title,
-                textbook_context=context_text,
-                use_rag=context_text is None,
-                rag_top_k=settings.rag_top_k,
-                participants=group_participants,
-                current_question="Continue a friendly English conversation about the child's message.",
-                latest_speaker_id=str(speaker_child.id),
-                latest_student_answer=message_text,
-                language="en",
-                conversation_history=history,
-            )
-        )
-        reply = mod_resp.moderator_message
-    else:
-        student = build_student_context(speaker_child, "en")
-        tutor_history = [
-            {"role": "assistant" if item["speaker"] == "Wusool AI" else "user", "content": item["text"]}
-            for item in history[:-1]
-        ]
-        tutor_resp = await runtime.tutor_engine.respond(
-            TutorRequest(
-                student=student,
-                subject="english",
-                lesson_title=lesson_title,
-                textbook_context=context_text,
-                use_rag=context_text is None,
-                rag_top_k=settings.rag_top_k,
-                student_message=message_text,
-                conversation_history=tutor_history,
-            )
-        )
-        reply = tutor_resp.message
-
-    append_room_turn(session_id, "Wusool AI", reply)
-    return reply
+    history.extend((
+        {"role": "user", "content": f"{speaker_child.name} ({speaker_child.id}): {message_text}"},
+        {"role": "assistant", "content": result.moderator_message},
+    ))
+    return result.moderator_message

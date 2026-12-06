@@ -318,12 +318,11 @@ function MainApp({ me, setMe, onSignOut }) {
     main.current?.focus({ preventScroll: true });
   }, [page, lesson?.id, room?.id]);
 
-  function speak(text) {
-    play({
-      text,
-      lang,
-      loadAudio: voice?.tts && ((signal) => synthesizeSpeech(text, lang, signal)),
-    });
+  function speak(text, options) {
+    play(
+      { text, lang, loadAudio: voice?.tts && ((signal) => synthesizeSpeech(text, lang, signal)) },
+      options,
+    );
   }
   async function persist(next) {
     const saved = await saveSettings(next);
@@ -481,7 +480,7 @@ function MainApp({ me, setMe, onSignOut }) {
             <Learning
               key={`${lang}:${lesson?.id || "general"}:${mode}`}
               {...data}
-              {...{ lesson, me, speak, stopSpeaking, prefs, voice, refreshProgress }}
+              {...{ lesson, me, speak, stopSpeaking, voice, refreshProgress }}
               startMode={mode}
               changeLesson={() => openLesson(null, "explain")}
             />

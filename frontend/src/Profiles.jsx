@@ -79,8 +79,11 @@ export function Settings({ me, prefs, save, speak, openParent, t }) {
           />
           <Setting
             icon="volume"
-            title={t("Read tutor replies aloud", "قراءة ردود المساعد بصوت")}
-            text={t("Uses your device’s read-aloud feature", "باستخدام ميزة القراءة في جهازك")}
+            title={t("Audio-friendly explanations", "شرح مناسب للاستماع")}
+            text={t(
+              "Use words to describe important visuals and symbols.",
+              "وصف المعلومات البصرية والرموز المهمة بالكلمات.",
+            )}
             value={draft.readAloud}
             onChange={(v) => change("readAloud", v)}
           />

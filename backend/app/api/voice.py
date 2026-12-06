@@ -43,7 +43,8 @@ async def voice_chat(
     # Release the database connection while waiting for the speech provider.
     db.expunge(child)
     db.rollback()
-    transcript = await voice_service.transcribe_message(audio, lang)
+    # The interface language controls the reply, not what the child can speak.
+    transcript = await voice_service.transcribe_message(audio)
     try:
         turn = await chat_service.send_chat_message(
             runtime, catalog, db, child, message=transcript, lesson_id=lessonId,

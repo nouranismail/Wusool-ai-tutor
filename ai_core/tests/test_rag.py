@@ -183,7 +183,7 @@ async def test_engines_use_rag_when_textbook_context_omitted():
             student_message="كيف تصنع النباتات غذاءها؟",
         )
     )
-    assert "النباتات تصنع غذاءها بنفسها" in tutor_llm.last_prompt
+    assert "النباتات تصنع غذاءها بنفسها" in tutor_llm.last_system
     assert len(tutor_res.retrieved_sources) == 1
     assert tutor_res.retrieved_sources[0].chunk_id == "sci_p4_c1"
 

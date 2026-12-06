@@ -1,4 +1,5 @@
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
@@ -21,14 +22,22 @@ class FakeSpeechProviders:
     def __init__(self):
         self.recognized = []
         self.synthesized = []
+        self.tutor_requests = []
+        self.room_requests = []
+        self.synthesis_gate = None
+        self.synthesis_finished = Event()
 
     def transcribe(self, path, hint_lang):
         self.recognized.append((Path(path).suffix, hint_lang))
-        return {"text": "My spoken question" if Path(path).read_bytes() == b"recording" else ""}
+        text = {b"recording": "My spoken question", b"followup": "What did my friend ask?"}
+        return {"text": text.get(Path(path).read_bytes(), "")}
 
     def synthesize(self, text, lang, output_path):
+        if self.synthesis_gate:
+            self.synthesis_gate.wait(timeout=5)
         self.synthesized.append((text, lang))
         Path(output_path).write_bytes(b"mock MP3")
+        self.synthesis_finished.set()
 
 
 @pytest.fixture
@@ -61,10 +70,12 @@ def voice_app(monkeypatch, tmp_path):
         return SimpleNamespace(context_text="", chunks=[])
 
     async def respond(request):
+        speech.tutor_requests.append(request)
         return SimpleNamespace(message=f"Tutor heard {request.student_message}", retrieved_sources=[])
 
     async def moderate(request):
         assert request.language == "en"
+        speech.room_requests.append(request)
         return SimpleNamespace(moderator_message=f"Tutor heard {request.latest_student_answer}")
 
     runtime = SimpleNamespace(
@@ -103,7 +114,12 @@ def test_voice_chat_uses_existing_thread_and_supports_browser_audio(voice_app):
     assert response.status_code == 200
     assert response.json()["conversationId"] == thread
     assert response.json()["transcript"] == "My spoken question"
-    assert speech.recognized == [(".m4a", "ar")]
+    assert speech.recognized == [(".m4a", None)]
+    assert speech.tutor_requests[-1].student.language == "ar"
+    assert speech.tutor_requests[-1].conversation_history == [
+        {"role": "user", "content": "Hello"},
+        {"role": "assistant", "content": "Tutor heard Hello"},
+    ]
     assert client.get("/api/chat/history", headers=auth, params={"conversationId": thread}).json()[-2:] == [
         {"from": "user", "text": "My spoken question"},
         {"from": "ai", "text": "Tutor heard My spoken question"},
@@ -117,6 +133,7 @@ def test_voice_chat_uses_existing_thread_and_supports_browser_audio(voice_app):
 
 def test_room_signals_between_friends_and_synthesizes_one_reply(voice_app):
     client, speech = voice_app
+    speech.synthesis_gate = Event()
     a, b = (create_child_token(i, 1) for i in (1, 2))
     room = "/ws/sessions/private-test"
     with (
@@ -143,9 +160,33 @@ def test_room_signals_between_friends_and_synthesizes_one_reply(voice_app):
             for listener in (first, second):
                 assert room_event(listener, "message")["text"] == "My spoken question"
                 assert room_event(listener, "message")["from"]["isAI"]
+            response = client.post(
+                "/api/sessions/private-test/voice", headers=headers(2),
+                files={"audio": ("speech.webm", b"followup", "audio/webm")},
+            )
+            assert response.status_code == 204
+            for listener in (first, second):
+                assert room_event(listener, "message")["text"] == "What did my friend ask?"
+                assert room_event(listener, "message")["text"] == "Tutor heard What did my friend ask?"
+            assert not speech.synthesis_finished.is_set()
+            speech.synthesis_gate.set()
             clip = room_event(first, "ai_audio")
             assert clip == room_event(second, "ai_audio")
-            assert speech.synthesized == [("Tutor heard My spoken question", "en")]
             for child_id in (1, 2):
                 assert client.get("/api" + clip["audioUrl"], headers=headers(child_id)).content == b"mock MP3"
             assert client.get("/api" + clip["audioUrl"], headers=headers(3)).status_code == 404
+            second_clip = room_event(first, "ai_audio")
+            assert second_clip == room_event(second, "ai_audio")
+            assert second_clip["audioUrl"] != clip["audioUrl"]
+            assert speech.room_requests[0].conversation_history == []
+            latest = speech.room_requests[-1]
+            assert latest.latest_speaker_id == "2"
+            assert latest.latest_student_answer == "What did my friend ask?"
+            assert latest.conversation_history == [
+                {"role": "user", "content": "Child 1 (1): My spoken question"},
+                {"role": "assistant", "content": "Tutor heard My spoken question"},
+            ]
+            assert speech.synthesized == [
+                ("Tutor heard My spoken question", "en"),
+                ("Tutor heard What did my friend ask?", "en"),
+            ]
