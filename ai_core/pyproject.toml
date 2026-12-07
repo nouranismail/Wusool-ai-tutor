@@ -11,7 +11,8 @@ dependencies = [
   "fastapi>=0.110",
   "pydantic>=2.6",
   "httpx>=0.27",
-  "uvicorn[standard]>=0.27"
+  "uvicorn[standard]>=0.27",
+  "python-dotenv>=1.0"
 ]
 
 [project.optional-dependencies]
